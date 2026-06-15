@@ -2,8 +2,9 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 const canvas = document.querySelector("#factory-canvas");
+const MAX_RENDER_PIXEL_RATIO = 1.5;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_RENDER_PIXEL_RATIO));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -24,1341 +25,35 @@ controls.minDistance = 4;
 controls.maxDistance = 22;
 
 const clock = new THREE.Clock();
+const MAX_FRAME_DELTA = 1 / 30;
 
-const state = {
-  running: true,
-  night: false,
-  lampOn: true,
-  speed: 1,
-  cameraIndex: 0,
-  roomKey: "assembly",
-  cameraTransition: null,
-  activeDoorKey: null,
-  doorTimer: 0,
-  walkMode: false,
-  walkYaw: -0.78,
-  machinesOn: true,
-  scannerOn: true,
-  droneOn: true,
-  robotSpeedIndex: 1,
-};
+import {
+  state,
+  pressedKeys,
+  walkBounds,
+  robotSpeedOptions,
+  ROBOT_CYCLE_DURATION,
+  WALK_CAMERA_MODES,
+  WALK_COLLISION_RADIUS,
+  WALK_EYE_HEIGHT,
+  cameraViews,
+  roomViews,
+} from "./state.js";
+import { materials } from "./materials.js";
+import { shadow, addBox, addCylinder, addSphere, addTorus, addCable, addLocalCable, addPipe } from "./geometry.js";
 
-const pressedKeys = new Set();
-const walkBounds = {
-  minX: -14.0,
-  maxX: 14.0,
-  minZ: -8.4,
-  maxZ: 8.6,
-};
-const robotSpeedOptions = [
-  { label: "Robot 0.5x", value: 0.5 },
-  { label: "Robot 1x", value: 1 },
-  { label: "Robot 1.5x", value: 1.5 },
-];
-const ROBOT_CYCLE_DURATION = 8.4;
+import { createVent, createFloorLabel, createOilStain, createFloorDrain, createSafetyBollard, createCableTray, createAgvLane, createDoorFrame, createSlidingDoor, createPartitionWall } from "./entities/environment.js";
+import { createWarningPanel, createBarrel, createStorageRack, createPallet, createToolCart, createElectricalCabinet, createMaintenancePanel } from "./entities/props.js";
+import { createTechnician, animateTechnician, createWalkAvatar, animateWalkAvatar } from "./entities/characters.js";
+import { createCargoCrate, createProductionItem, createHandledPart, createTriangulatedPrototype, createMassSpringCable, kickMassSpringCable, updateMassSpringCable } from "./entities/production.js";
+import { createAgv, createParallelGripper, createRobot } from "./entities/machines.js";
 
-const cameraViews = [
-  { position: new THREE.Vector3(9.4, 4.2, 10.4), target: new THREE.Vector3(-0.65, 1.22, -0.35) },
-  { position: new THREE.Vector3(-7.25, 2.85, -0.65), target: new THREE.Vector3(-3.75, 1.22, -1.95) },
-  { position: new THREE.Vector3(0.4, 4.85, 5.95), target: new THREE.Vector3(0.0, 0.95, 0.15) },
-  { position: new THREE.Vector3(7.9, 2.85, -5.8), target: new THREE.Vector3(1.1, 1.18, -0.35) },
-  { position: new THREE.Vector3(10.8, 5.0, 10.5), target: new THREE.Vector3(0.0, 1.05, -0.1) },
-];
-
-const roomViews = {
-  assembly: {
-    label: "Assembly room",
-    position: new THREE.Vector3(9.4, 4.2, 10.4),
-    target: new THREE.Vector3(-0.65, 1.22, -0.35),
-  },
-  storage: {
-    label: "Storage room",
-    position: new THREE.Vector3(-10.0, 3.05, 7.1),
-    target: new THREE.Vector3(-8.65, 1.05, 5.3),
-  },
-  control: {
-    label: "Control room",
-    position: new THREE.Vector3(11.6, 3.8, 7.35),
-    target: new THREE.Vector3(7.25, 1.25, 3.3),
-  },
-  inspection: {
-    label: "Inspection room",
-    position: new THREE.Vector3(-0.8, 2.65, -1.05),
-    target: new THREE.Vector3(-4.25, 1.15, -3.45),
-  },
-};
-
-function makeCheckerTexture(colorA, colorB, size = 192, cells = 12) {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = size;
-  canvasTexture.height = size;
-  const context = canvasTexture.getContext("2d");
-  const cell = size / cells;
-
-  for (let y = 0; y < cells; y += 1) {
-    for (let x = 0; x < cells; x += 1) {
-      context.fillStyle = (x + y) % 2 === 0 ? colorA : colorB;
-      context.fillRect(x * cell, y * cell, cell, cell);
-    }
-  }
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makeStripeTexture(colorA, colorB, size = 160, stripes = 10) {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = size;
-  canvasTexture.height = size;
-  const context = canvasTexture.getContext("2d");
-  const stripe = size / stripes;
-
-  for (let y = 0; y < stripes; y += 1) {
-    context.fillStyle = y % 2 === 0 ? colorA : colorB;
-    context.fillRect(0, y * stripe, size, stripe);
-  }
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(4, 1);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makePanelTexture() {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = 256;
-  canvasTexture.height = 256;
-  const context = canvasTexture.getContext("2d");
-  context.fillStyle = "#303943";
-  context.fillRect(0, 0, 256, 256);
-  context.strokeStyle = "#48545f";
-  context.lineWidth = 4;
-
-  for (let i = 0; i <= 256; i += 64) {
-    context.beginPath();
-    context.moveTo(i, 0);
-    context.lineTo(i, 256);
-    context.moveTo(0, i);
-    context.lineTo(256, i);
-    context.stroke();
-  }
-
-  context.strokeStyle = "#1e242b";
-  context.lineWidth = 1;
-  for (let i = 16; i < 256; i += 64) {
-    context.strokeRect(i, i, 7, 7);
-    context.strokeRect(i + 34, i, 7, 7);
-  }
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(5, 2);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makeHazardTexture() {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = 256;
-  canvasTexture.height = 64;
-  const context = canvasTexture.getContext("2d");
-  context.fillStyle = "#f4c34c";
-  context.fillRect(0, 0, 256, 64);
-  context.fillStyle = "#1c2024";
-  for (let x = -64; x < 320; x += 48) {
-    context.save();
-    context.translate(x, 0);
-    context.rotate(-Math.PI / 5);
-    context.fillRect(0, -48, 24, 180);
-    context.restore();
-  }
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(7, 1);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makeScuffTexture(base = "#777777", mark = "#3a3a3a", size = 256, scratches = 120) {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = size;
-  canvasTexture.height = size;
-  const context = canvasTexture.getContext("2d");
-  context.fillStyle = base;
-  context.fillRect(0, 0, size, size);
-  context.strokeStyle = mark;
-  context.lineWidth = 1;
-  context.globalAlpha = 0.22;
-
-  for (let i = 0; i < scratches; i += 1) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const length = 8 + Math.random() * 34;
-    const angle = Math.random() * Math.PI;
-    context.beginPath();
-    context.moveTo(x, y);
-    context.lineTo(x + Math.cos(angle) * length, y + Math.sin(angle) * length);
-    context.stroke();
-  }
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makeRibbedNormalTexture(size = 256, spacing = 32) {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = size;
-  canvasTexture.height = size;
-  const context = canvasTexture.getContext("2d");
-
-  context.fillStyle = "#8080ff";
-  context.fillRect(0, 0, size, size);
-
-  for (let i = 0; i <= size; i += spacing) {
-    context.fillStyle = "#6680ee";
-    context.fillRect(i, 0, 3, size);
-    context.fillStyle = "#9a80ee";
-    context.fillRect(i + 4, 0, 3, size);
-    context.fillStyle = "#8066ee";
-    context.fillRect(0, i, size, 3);
-    context.fillStyle = "#809aee";
-    context.fillRect(0, i + 4, size, 3);
-  }
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  return texture;
-}
-
-function makeLabelTexture(text, background = "#f6c453", foreground = "#151515") {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = 512;
-  canvasTexture.height = 160;
-  const context = canvasTexture.getContext("2d");
-  context.fillStyle = background;
-  context.fillRect(0, 0, 512, 160);
-  context.strokeStyle = foreground;
-  context.lineWidth = 14;
-  context.strokeRect(16, 16, 480, 128);
-  context.fillStyle = foreground;
-  context.font = "700 52px Arial, sans-serif";
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.fillText(text, 256, 82);
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makeFabricTexture() {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = 256;
-  canvasTexture.height = 256;
-  const context = canvasTexture.getContext("2d");
-  const gradient = context.createLinearGradient(0, 0, 256, 256);
-  gradient.addColorStop(0, "#173b4a");
-  gradient.addColorStop(0.55, "#245d70");
-  gradient.addColorStop(1, "#12313f");
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, 256, 256);
-
-  context.globalAlpha = 0.22;
-  context.strokeStyle = "#d9f2ef";
-  context.lineWidth = 1;
-  for (let x = -256; x < 512; x += 12) {
-    context.beginPath();
-    context.moveTo(x, 0);
-    context.lineTo(x + 256, 256);
-    context.stroke();
-  }
-
-  context.globalAlpha = 0.9;
-  context.fillStyle = "#f0c342";
-  context.fillRect(34, 0, 16, 256);
-  context.fillRect(204, 0, 16, 256);
-  context.fillRect(0, 84, 256, 13);
-  context.fillStyle = "#f5efe0";
-  context.fillRect(39, 0, 5, 256);
-  context.fillRect(209, 0, 5, 256);
-
-  context.globalAlpha = 0.32;
-  context.fillStyle = "#0a171d";
-  for (let i = 0; i < 180; i += 1) {
-    context.fillRect(Math.random() * 256, Math.random() * 256, 1.5, 1.5);
-  }
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makeFabricBumpTexture() {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = 256;
-  canvasTexture.height = 256;
-  const context = canvasTexture.getContext("2d");
-  context.fillStyle = "#7c7c7c";
-  context.fillRect(0, 0, 256, 256);
-  context.strokeStyle = "#aaaaaa";
-  context.lineWidth = 1;
-  context.globalAlpha = 0.42;
-  for (let x = -256; x < 512; x += 8) {
-    context.beginPath();
-    context.moveTo(x, 0);
-    context.lineTo(x + 256, 256);
-    context.stroke();
-  }
-  context.globalAlpha = 0.26;
-  context.strokeStyle = "#424242";
-  for (let y = 0; y < 256; y += 14) {
-    context.beginPath();
-    context.moveTo(0, y);
-    context.lineTo(256, y + 22);
-    context.stroke();
-  }
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  return texture;
-}
-
-function makeSkinTexture() {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = 128;
-  canvasTexture.height = 128;
-  const context = canvasTexture.getContext("2d");
-  const gradient = context.createRadialGradient(52, 44, 8, 64, 64, 92);
-  gradient.addColorStop(0, "#f4c09a");
-  gradient.addColorStop(0.72, "#d89269");
-  gradient.addColorStop(1, "#a65e42");
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, 128, 128);
-  context.globalAlpha = 0.16;
-  context.fillStyle = "#5f2d22";
-  for (let i = 0; i < 42; i += 1) {
-    context.beginPath();
-    context.arc(Math.random() * 128, Math.random() * 128, 0.8 + Math.random() * 1.2, 0, Math.PI * 2);
-    context.fill();
-  }
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makeHelmetTexture() {
-  const canvasTexture = document.createElement("canvas");
-  canvasTexture.width = 256;
-  canvasTexture.height = 128;
-  const context = canvasTexture.getContext("2d");
-  const gradient = context.createLinearGradient(0, 0, 0, 128);
-  gradient.addColorStop(0, "#fff0a2");
-  gradient.addColorStop(0.46, "#f7c947");
-  gradient.addColorStop(1, "#bb7f1c");
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, 256, 128);
-  context.strokeStyle = "#6f4610";
-  context.lineWidth = 4;
-  context.globalAlpha = 0.5;
-  for (let x = 22; x < 256; x += 48) {
-    context.beginPath();
-    context.moveTo(x, 8);
-    context.lineTo(x + 22, 120);
-    context.stroke();
-  }
-  context.globalAlpha = 0.85;
-  context.fillStyle = "#f5efe0";
-  context.fillRect(0, 56, 256, 6);
-
-  const texture = new THREE.CanvasTexture(canvasTexture);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-const floorTexture = makeCheckerTexture("#505d5d", "#465252", 192, 12);
-floorTexture.repeat.set(12, 10);
-const beltTexture = makeStripeTexture("#202326", "#3d464b");
-const wallTexture = makePanelTexture();
-const hazardTexture = makeHazardTexture();
-const floorScuffTexture = makeScuffTexture("#7a8482", "#2d3635", 256, 170);
-floorScuffTexture.repeat.set(10, 8);
-const wallScuffTexture = makeScuffTexture("#6b7478", "#273139", 256, 90);
-wallScuffTexture.repeat.set(6, 3);
-const floorNormalTexture = makeRibbedNormalTexture(256, 32);
-floorNormalTexture.repeat.set(12, 10);
-const wallNormalTexture = makeRibbedNormalTexture(256, 64);
-wallNormalTexture.repeat.set(5, 2);
-const operatorFabricTexture = makeFabricTexture();
-operatorFabricTexture.repeat.set(1.4, 1.1);
-const operatorFabricBumpTexture = makeFabricBumpTexture();
-operatorFabricBumpTexture.repeat.set(3, 4);
-const operatorSkinTexture = makeSkinTexture();
-const operatorHelmetTexture = makeHelmetTexture();
-
-const materials = {
-  floor: new THREE.MeshStandardMaterial({
-    map: floorTexture,
-    bumpMap: floorScuffTexture,
-    normalMap: floorNormalTexture,
-    normalScale: new THREE.Vector2(0.08, 0.08),
-    bumpScale: 0.025,
-    roughness: 0.84,
-    metalness: 0.04,
-  }),
-  wall: new THREE.MeshStandardMaterial({
-    map: wallTexture,
-    bumpMap: wallScuffTexture,
-    normalMap: wallNormalTexture,
-    normalScale: new THREE.Vector2(0.05, 0.05),
-    bumpScale: 0.018,
-    roughness: 0.66,
-    metalness: 0.12,
-  }),
-  steel: new THREE.MeshStandardMaterial({ color: 0x8a969c, metalness: 0.78, roughness: 0.24 }),
-  brushed: new THREE.MeshStandardMaterial({ color: 0xb7c1c4, metalness: 0.9, roughness: 0.18 }),
-  darkSteel: new THREE.MeshStandardMaterial({ color: 0x22292e, metalness: 0.7, roughness: 0.32 }),
-  rubber: new THREE.MeshStandardMaterial({ color: 0x101315, metalness: 0.12, roughness: 0.68 }),
-  yellow: new THREE.MeshStandardMaterial({ color: 0xf6c453, metalness: 0.22, roughness: 0.36 }),
-  orange: new THREE.MeshStandardMaterial({ color: 0xe9853f, metalness: 0.18, roughness: 0.42 }),
-  mutedOrange: new THREE.MeshStandardMaterial({ color: 0xb86538, metalness: 0.12, roughness: 0.56 }),
-  productShell: new THREE.MeshStandardMaterial({ color: 0xd5dce0, metalness: 0.38, roughness: 0.32 }),
-  productDark: new THREE.MeshStandardMaterial({ color: 0x20272c, metalness: 0.5, roughness: 0.3 }),
-  battery: new THREE.MeshStandardMaterial({ color: 0x6ce0a6, metalness: 0.18, roughness: 0.36 }),
-  reject: new THREE.MeshStandardMaterial({ color: 0xd94b42, metalness: 0.12, roughness: 0.5 }),
-  palletWood: new THREE.MeshStandardMaterial({ color: 0x9a6b42, metalness: 0.03, roughness: 0.82 }),
-  rubberMat: new THREE.MeshStandardMaterial({ color: 0x15191a, metalness: 0.02, roughness: 0.9 }),
-  oil: new THREE.MeshStandardMaterial({
-    color: 0x0b0f10,
-    metalness: 0.15,
-    roughness: 0.18,
-    transparent: true,
-    opacity: 0.42,
-  }),
-  teal: new THREE.MeshStandardMaterial({ color: 0x42c6a3, metalness: 0.25, roughness: 0.34 }),
-  red: new THREE.MeshStandardMaterial({ color: 0xff5a4f, metalness: 0.18, roughness: 0.38 }),
-  pipeRed: new THREE.MeshStandardMaterial({ color: 0xb33e36, metalness: 0.45, roughness: 0.36 }),
-  pipeBlue: new THREE.MeshStandardMaterial({ color: 0x3d77a6, metalness: 0.45, roughness: 0.34 }),
-  pipeGreen: new THREE.MeshStandardMaterial({ color: 0x3d8f68, metalness: 0.42, roughness: 0.38 }),
-  blue: new THREE.MeshStandardMaterial({ color: 0x4287f5, metalness: 0.18, roughness: 0.35 }),
-  safetyWhite: new THREE.MeshStandardMaterial({ color: 0xdbe2df, metalness: 0.12, roughness: 0.48 }),
-  warningBlack: new THREE.MeshStandardMaterial({ color: 0x111417, metalness: 0.18, roughness: 0.44 }),
-  zoneBlue: new THREE.MeshStandardMaterial({ color: 0x2f6984, metalness: 0.05, roughness: 0.72 }),
-  zoneGreen: new THREE.MeshStandardMaterial({ color: 0x3a725f, metalness: 0.05, roughness: 0.72 }),
-  belt: new THREE.MeshStandardMaterial({ map: beltTexture, roughness: 0.74, metalness: 0.05 }),
-  glass: new THREE.MeshPhysicalMaterial({
-    color: 0x9ad9ff,
-    roughness: 0.02,
-    metalness: 0,
-    transmission: 0.42,
-    transparent: true,
-    opacity: 0.38,
-    depthWrite: false,
-  }),
-  glassWall: new THREE.MeshPhysicalMaterial({
-    color: 0xb8e7ff,
-    roughness: 0.04,
-    metalness: 0,
-    transmission: 0.36,
-    transparent: true,
-    opacity: 0.18,
-    depthWrite: false,
-  }),
-  crate: new THREE.MeshStandardMaterial({ color: 0xb56b43, roughness: 0.68 }),
-  hazard: new THREE.MeshStandardMaterial({ map: hazardTexture, roughness: 0.52 }),
-  concretePatch: new THREE.MeshStandardMaterial({ color: 0x394444, roughness: 0.9, metalness: 0.02 }),
-  cautionPaint: new THREE.MeshStandardMaterial({ color: 0xe2b83f, roughness: 0.64, metalness: 0.04 }),
-  cableTray: new THREE.MeshStandardMaterial({ color: 0x151b1f, metalness: 0.62, roughness: 0.38 }),
-  glowGreen: new THREE.MeshStandardMaterial({ color: 0x68f5a0, emissive: 0x2dff85, emissiveIntensity: 1.6 }),
-  glowRed: new THREE.MeshStandardMaterial({ color: 0xff665c, emissive: 0xff362b, emissiveIntensity: 1.4 }),
-  glowBlue: new THREE.MeshStandardMaterial({ color: 0x9ad9ff, emissive: 0x4cb9ff, emissiveIntensity: 1.1 }),
-  operatorJacket: new THREE.ShaderMaterial({
-    uniforms: {
-      baseMap: { value: operatorFabricTexture },
-      lightDirection: { value: new THREE.Vector3(-0.35, 0.85, 0.42).normalize() },
-      ambientColor: { value: new THREE.Color(0x3a4d55) },
-      lightColor: { value: new THREE.Color(0xdaf7ff) },
-      rimColor: { value: new THREE.Color(0x8ee8ff) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPosition;
-
-      void main() {
-        vUv = uv;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        vec4 worldPosition = modelMatrix * vec4(position, 1.0);
-        vWorldPosition = worldPosition.xyz;
-        gl_Position = projectionMatrix * viewMatrix * worldPosition;
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D baseMap;
-      uniform vec3 lightDirection;
-      uniform vec3 ambientColor;
-      uniform vec3 lightColor;
-      uniform vec3 rimColor;
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPosition;
-
-      void main() {
-        vec3 normalDirection = normalize(vWorldNormal);
-        vec3 viewDirection = normalize(cameraPosition - vWorldPosition);
-        float diffuse = max(dot(normalDirection, normalize(lightDirection)), 0.0);
-        float rim = pow(1.0 - max(dot(normalDirection, viewDirection), 0.0), 2.6);
-        vec3 baseColor = texture2D(baseMap, vUv).rgb;
-        vec3 shadedColor = baseColor * (ambientColor + diffuse * lightColor) + rim * rimColor * 0.18;
-        gl_FragColor = vec4(shadedColor, 1.0);
-      }
-    `,
-  }),
-  operatorSuit: new THREE.MeshStandardMaterial({
-    map: operatorFabricTexture,
-    bumpMap: operatorFabricBumpTexture,
-    roughnessMap: operatorFabricBumpTexture,
-    bumpScale: 0.018,
-    metalness: 0.04,
-    roughness: 0.76,
-  }),
-  operatorSkin: new THREE.MeshStandardMaterial({
-    map: operatorSkinTexture,
-    color: 0xf0b184,
-    metalness: 0.02,
-    roughness: 0.58,
-  }),
-  operatorHelmet: new THREE.MeshPhysicalMaterial({
-    map: operatorHelmetTexture,
-    color: 0xffffff,
-    metalness: 0.08,
-    roughness: 0.24,
-    clearcoat: 0.42,
-    clearcoatRoughness: 0.18,
-  }),
-  operatorVisor: new THREE.MeshPhysicalMaterial({
-    color: 0x99d8ef,
-    metalness: 0.02,
-    roughness: 0.08,
-    transmission: 0.22,
-    transparent: true,
-    opacity: 0.62,
-  }),
-  tabletScreen: new THREE.MeshStandardMaterial({ color: 0x7be6ff, emissive: 0x1ab8ff, emissiveIntensity: 1.3 }),
-  lampGlow: new THREE.MeshBasicMaterial({ color: 0xffe0a2 }),
-};
-
-function shadow(mesh) {
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
-}
-
-function addBox(parent, size, position, material) {
-  const mesh = shadow(new THREE.Mesh(new THREE.BoxGeometry(...size), material));
-  mesh.position.set(...position);
-  parent.add(mesh);
-  return mesh;
-}
-
-function addCylinder(parent, radiusTop, radiusBottom, height, position, material, radialSegments = 32) {
-  const mesh = shadow(
-    new THREE.Mesh(new THREE.CylinderGeometry(radiusTop, radiusBottom, height, radialSegments), material),
-  );
-  mesh.position.set(...position);
-  parent.add(mesh);
-  return mesh;
-}
-
-function addSphere(parent, radius, position, material, segments = 24) {
-  const mesh = shadow(new THREE.Mesh(new THREE.SphereGeometry(radius, segments, segments), material));
-  mesh.position.set(...position);
-  parent.add(mesh);
-  return mesh;
-}
-
-function addTorus(parent, radius, tube, position, material, radialSegments = 24, tubularSegments = 36) {
-  const mesh = shadow(new THREE.Mesh(new THREE.TorusGeometry(radius, tube, radialSegments, tubularSegments), material));
-  mesh.position.set(...position);
-  parent.add(mesh);
-  return mesh;
-}
-
-function addCable(points, radius = 0.025) {
-  const curve = new THREE.CatmullRomCurve3(points.map((point) => new THREE.Vector3(...point)));
-  const mesh = shadow(new THREE.Mesh(new THREE.TubeGeometry(curve, 32, radius, 8), materials.rubber));
-  scene.add(mesh);
-  return mesh;
-}
-
-function addLocalCable(parent, points, radius = 0.025, material = materials.rubber) {
-  const curve = new THREE.CatmullRomCurve3(points.map((point) => new THREE.Vector3(...point)));
-  const mesh = shadow(new THREE.Mesh(new THREE.TubeGeometry(curve, 28, radius, 8), material));
-  parent.add(mesh);
-  return mesh;
-}
-
-function addPipe(parent, start, end, radius, material) {
-  const startVector = new THREE.Vector3(...start);
-  const endVector = new THREE.Vector3(...end);
-  const direction = new THREE.Vector3().subVectors(endVector, startVector);
-  const length = direction.length();
-  const mesh = shadow(new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 20), material));
-  mesh.position.copy(startVector).add(endVector).multiplyScalar(0.5);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
-  parent.add(mesh);
-  return mesh;
-}
-
-function createVent(parent, position, rotationY = 0) {
-  const vent = new THREE.Group();
-  vent.position.set(...position);
-  vent.rotation.y = rotationY;
-  parent.add(vent);
-
-  addBox(vent, [1.35, 0.72, 0.08], [0, 0, 0], materials.darkSteel);
-  for (let y = -0.24; y <= 0.24; y += 0.16) {
-    addBox(vent, [1.12, 0.035, 0.06], [0, y, 0.055], materials.brushed);
-  }
-
-  return vent;
-}
-
-function createWarningPanel(parent, position, rotationY = 0) {
-  const sign = new THREE.Group();
-  sign.position.set(...position);
-  sign.rotation.y = rotationY;
-  parent.add(sign);
-
-  addBox(sign, [1.05, 0.72, 0.06], [0, 0, 0], materials.yellow);
-  addBox(sign, [0.82, 0.08, 0.065], [0, 0.18, 0.04], materials.warningBlack);
-  addBox(sign, [0.82, 0.08, 0.065], [0, -0.18, 0.04], materials.warningBlack);
-  addBox(sign, [0.08, 0.46, 0.065], [-0.38, 0, 0.04], materials.warningBlack);
-  addBox(sign, [0.08, 0.46, 0.065], [0.38, 0, 0.04], materials.warningBlack);
-
-  return sign;
-}
-
-function createBarrel(parent, position, material = materials.pipeBlue) {
-  const barrel = new THREE.Group();
-  barrel.position.set(...position);
-  parent.add(barrel);
-
-  const body = addCylinder(barrel, 0.28, 0.28, 0.72, [0, 0.36, 0], material, 28);
-  addCylinder(barrel, 0.3, 0.3, 0.06, [0, 0.72, 0], materials.darkSteel, 28);
-  addCylinder(barrel, 0.3, 0.3, 0.06, [0, 0.04, 0], materials.darkSteel, 28);
-  addCylinder(barrel, 0.292, 0.292, 0.045, [0, 0.5, 0], materials.brushed, 28);
-  body.rotation.y = Math.random() * Math.PI;
-
-  return barrel;
-}
-
-function createStorageRack(parent, position, rotationY = 0) {
-  const rack = new THREE.Group();
-  rack.position.set(...position);
-  rack.rotation.y = rotationY;
-  parent.add(rack);
-
-  [-0.88, 0.88].forEach((x) => {
-    [-0.36, 0.36].forEach((z) => {
-      addBox(rack, [0.08, 1.8, 0.08], [x, 0.9, z], materials.darkSteel);
-    });
+function tuneAnimatedObjectForPerformance(object) {
+  object.traverse((child) => {
+    if (!child.isMesh) return;
+    child.castShadow = false;
+    child.receiveShadow = true;
   });
-  [0.35, 0.95, 1.55].forEach((y) => {
-    addBox(rack, [1.95, 0.08, 0.85], [0, y, 0], materials.brushed);
-  });
-  addBox(rack, [0.58, 0.42, 0.46], [-0.48, 0.62, 0], materials.crate);
-  addBox(rack, [0.52, 0.36, 0.42], [0.48, 1.22, 0], materials.mutedOrange);
-  createBarrel(rack, [-0.52, 1.55, 0.02], materials.pipeGreen);
-
-  return rack;
-}
-
-function createPallet(parent, position, rotationY = 0) {
-  const pallet = new THREE.Group();
-  pallet.position.set(...position);
-  pallet.rotation.y = rotationY;
-  parent.add(pallet);
-
-  [-0.42, 0, 0.42].forEach((z) => {
-    addBox(pallet, [1.25, 0.08, 0.12], [0, 0.2, z], materials.palletWood);
-    addBox(pallet, [1.25, 0.08, 0.12], [0, 0.48, z], materials.palletWood);
-  });
-  [-0.45, 0.45].forEach((x) => {
-    addBox(pallet, [0.14, 0.28, 1.05], [x, 0.34, 0], materials.palletWood);
-  });
-  addBox(pallet, [0.64, 0.42, 0.5], [-0.24, 0.85, -0.1], materials.crate);
-  addBox(pallet, [0.5, 0.34, 0.42], [0.34, 0.78, 0.18], materials.mutedOrange);
-
-  return pallet;
-}
-
-function createToolCart(parent, position, rotationY = 0) {
-  const cart = new THREE.Group();
-  cart.position.set(...position);
-  cart.rotation.y = rotationY;
-  parent.add(cart);
-
-  addBox(cart, [1.1, 0.12, 0.62], [0, 0.48, 0], materials.red);
-  addBox(cart, [1.1, 0.12, 0.62], [0, 0.88, 0], materials.darkSteel);
-  addBox(cart, [0.08, 0.62, 0.62], [-0.52, 0.68, 0], materials.red);
-  addBox(cart, [0.08, 0.62, 0.62], [0.52, 0.68, 0], materials.red);
-  addBox(cart, [1.0, 0.08, 0.08], [0, 1.12, -0.24], materials.brushed);
-  [-0.38, 0.38].forEach((x) => {
-    [-0.22, 0.22].forEach((z) => {
-      const wheel = addCylinder(cart, 0.09, 0.09, 0.08, [x, 0.12, z], materials.rubber, 16);
-      wheel.rotation.z = Math.PI / 2;
-    });
-  });
-  addBox(cart, [0.42, 0.045, 0.08], [-0.22, 1.0, 0.04], materials.brushed);
-  addBox(cart, [0.34, 0.045, 0.08], [0.28, 1.0, 0.04], materials.brushed);
-
-  return cart;
-}
-
-function createElectricalCabinet(parent, position, rotationY = 0) {
-  const cabinet = new THREE.Group();
-  cabinet.position.set(...position);
-  cabinet.rotation.y = rotationY;
-  parent.add(cabinet);
-
-  addBox(cabinet, [0.85, 1.45, 0.22], [0, 0.72, 0], materials.brushed);
-  addBox(cabinet, [0.68, 0.42, 0.04], [0, 1.0, 0.13], materials.darkSteel);
-  addSphere(cabinet, 0.055, [-0.22, 1.05, 0.17], materials.glowGreen, 12);
-  addSphere(cabinet, 0.055, [0, 1.05, 0.17], materials.glowBlue, 12);
-  addSphere(cabinet, 0.055, [0.22, 1.05, 0.17], materials.glowRed, 12);
-  addBox(cabinet, [0.08, 0.52, 0.045], [0.33, 0.5, 0.15], materials.warningBlack);
-
-  return cabinet;
-}
-
-function createFloorLabel(parent, text, position, size, rotationY = 0, background = "#f6c453") {
-  const material = new THREE.MeshStandardMaterial({
-    map: makeLabelTexture(text, background),
-    roughness: 0.55,
-    metalness: 0.02,
-  });
-  const label = shadow(new THREE.Mesh(new THREE.PlaneGeometry(size[0], size[1]), material));
-  label.position.set(...position);
-  label.rotation.x = -Math.PI / 2;
-  label.rotation.z = rotationY;
-  parent.add(label);
-  return label;
-}
-
-function createOilStain(parent, position, scale = [0.8, 0.45], rotationZ = 0) {
-  const stain = new THREE.Mesh(new THREE.CircleGeometry(0.5, 36), materials.oil);
-  stain.position.set(...position);
-  stain.scale.set(scale[0], scale[1], 1);
-  stain.rotation.x = -Math.PI / 2;
-  stain.rotation.z = rotationZ;
-  stain.receiveShadow = true;
-  parent.add(stain);
-  return stain;
-}
-
-function createFloorDrain(parent, position, rotationZ = 0) {
-  const drain = new THREE.Group();
-  drain.position.set(...position);
-  drain.rotation.y = 0;
-  parent.add(drain);
-
-  const plate = addBox(drain, [0.82, 0.035, 0.46], [0, 0.035, 0], materials.darkSteel);
-  plate.rotation.y = rotationZ;
-  for (let x = -0.28; x <= 0.28; x += 0.14) {
-    const slot = addBox(drain, [0.035, 0.04, 0.38], [x, 0.065, 0], materials.brushed);
-    slot.rotation.y = rotationZ;
-  }
-
-  return drain;
-}
-
-function createSafetyBollard(parent, position, height = 1.0) {
-  const bollard = new THREE.Group();
-  bollard.position.set(...position);
-  parent.add(bollard);
-
-  addCylinder(bollard, 0.11, 0.13, height, [0, height / 2, 0], materials.cautionPaint, 20);
-  addCylinder(bollard, 0.14, 0.14, 0.06, [0, 0.03, 0], materials.darkSteel, 20);
-  [0.28, 0.56, 0.82].forEach((y) => {
-    addBox(bollard, [0.24, 0.045, 0.24], [0, y, 0], materials.warningBlack);
-  });
-
-  return bollard;
-}
-
-function createMaintenancePanel(parent, position, rotationY = 0, labelColor = materials.glowBlue) {
-  const panel = new THREE.Group();
-  panel.position.set(...position);
-  panel.rotation.y = rotationY;
-  parent.add(panel);
-
-  addBox(panel, [1.12, 0.82, 0.08], [0, 0, 0], materials.darkSteel);
-  addBox(panel, [0.86, 0.48, 0.04], [0, 0.05, 0.06], materials.brushed);
-  addBox(panel, [0.62, 0.055, 0.045], [0, 0.22, 0.09], materials.warningBlack);
-  addBox(panel, [0.62, 0.055, 0.045], [0, 0.05, 0.09], materials.warningBlack);
-  addSphere(panel, 0.055, [-0.36, -0.25, 0.1], labelColor, 12);
-  addSphere(panel, 0.055, [-0.15, -0.25, 0.1], materials.glowGreen, 12);
-  addSphere(panel, 0.055, [0.06, -0.25, 0.1], materials.glowRed, 12);
-
-  return panel;
-}
-
-function createCableTray(parent, points, width = 0.22) {
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const start = points[i];
-    const end = points[i + 1];
-    addPipe(parent, start, end, width * 0.16, materials.cableTray);
-    addPipe(parent, [start[0], start[1] - width, start[2]], [end[0], end[1] - width, end[2]], width * 0.12, materials.cableTray);
-    addPipe(parent, [start[0], start[1] + width, start[2]], [end[0], end[1] + width, end[2]], width * 0.12, materials.cableTray);
-  }
-}
-
-function createAgvLane(parent, points, width = 0.95) {
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const start = points[i];
-    const end = points[i + 1];
-    const startVector = new THREE.Vector3(start.x, 0, start.z);
-    const endVector = new THREE.Vector3(end.x, 0, end.z);
-    const midpoint = new THREE.Vector3().addVectors(startVector, endVector).multiplyScalar(0.5);
-    const direction = new THREE.Vector3().subVectors(endVector, startVector);
-    const length = direction.length();
-    const angle = Math.atan2(direction.z, direction.x);
-
-    const lane = addBox(parent, [length, 0.028, width], [midpoint.x, 0.034, midpoint.z], materials.concretePatch);
-    lane.rotation.y = -angle;
-
-    [-width / 2 + 0.08, width / 2 - 0.08].forEach((offset) => {
-      const stripe = addBox(parent, [length * 0.96, 0.032, 0.055], [midpoint.x, 0.055, midpoint.z], materials.cautionPaint);
-      stripe.rotation.y = -angle;
-      stripe.position.x += Math.sin(angle) * offset;
-      stripe.position.z += Math.cos(angle) * offset;
-    });
-
-    if (i % 2 === 0 && length > 1.5) {
-      const arrow = addBox(parent, [0.42, 0.034, 0.12], [midpoint.x, 0.064, midpoint.z], materials.safetyWhite);
-      arrow.rotation.y = -angle;
-      const arrowHead = addBox(parent, [0.16, 0.035, 0.34], [midpoint.x, 0.066, midpoint.z], materials.safetyWhite);
-      arrowHead.rotation.y = -angle + Math.PI / 4;
-      arrow.position.x += Math.cos(angle) * 0.25;
-      arrow.position.z += Math.sin(angle) * 0.25;
-      arrowHead.position.x += Math.cos(angle) * 0.52;
-      arrowHead.position.z += Math.sin(angle) * 0.52;
-    }
-  }
-}
-
-function createDoorFrame(parent, position, rotationY = 0, width = 1.55, height = 2.25) {
-  const frame = new THREE.Group();
-  frame.position.set(...position);
-  frame.rotation.y = rotationY;
-  parent.add(frame);
-
-  addBox(frame, [0.1, height, 0.16], [-width / 2, height / 2, 0], materials.yellow);
-  addBox(frame, [0.1, height, 0.16], [width / 2, height / 2, 0], materials.yellow);
-  addBox(frame, [width + 0.18, 0.12, 0.18], [0, height, 0], materials.yellow);
-  addBox(frame, [width + 0.34, 0.08, 0.22], [0, 0.04, 0], materials.hazard);
-
-  return frame;
-}
-
-function createSlidingDoor(parent, position, rotationY = 0, width = 1.45, roomKey = "assembly") {
-  const door = new THREE.Group();
-  door.position.set(...position);
-  door.rotation.y = rotationY;
-  parent.add(door);
-
-  const panelWidth = width / 2;
-  const left = addBox(door, [panelWidth, 1.6, 0.065], [-panelWidth / 2, 1.05, 0.055], materials.glassWall);
-  const right = addBox(door, [panelWidth, 1.6, 0.065], [panelWidth / 2, 1.05, 0.055], materials.glassWall);
-  addBox(door, [width + 0.22, 0.08, 0.1], [0, 1.92, 0.08], materials.darkSteel);
-  addSphere(door, 0.055, [-width / 2 - 0.16, 1.82, 0.1], materials.glowGreen, 10);
-  addSphere(door, 0.055, [width / 2 + 0.16, 1.82, 0.1], materials.glowRed, 10);
-
-  return {
-    roomKey,
-    width,
-    left,
-    right,
-    closedLeftX: -panelWidth / 2,
-    closedRightX: panelWidth / 2,
-    openOffset: 0.62,
-  };
-}
-
-function createPartitionWall(parent, size, position, hasGlass = false) {
-  const lower = addBox(parent, [size[0], 1.1, size[2]], [position[0], 0.55, position[2]], materials.wall);
-  const upperMaterial = hasGlass ? materials.glassWall : materials.wall;
-  const upper = addBox(parent, [size[0], size[1] - 1.1, size[2]], [position[0], 1.1 + (size[1] - 1.1) / 2, position[2]], upperMaterial);
-  return [lower, upper];
-}
-
-function createAgv(parent) {
-  const agv = new THREE.Group();
-  parent.add(agv);
-
-  addBox(agv, [0.92, 0.22, 0.62], [0, 0.28, 0], materials.darkSteel);
-  addBox(agv, [0.72, 0.18, 0.48], [0, 0.48, 0], materials.yellow);
-  const cargo = createCargoCrate(agv, [0.06, 0.7, 0], materials.crate);
-  agv.userData.cargo = cargo;
-  addSphere(agv, 0.075, [-0.34, 0.64, 0.22], materials.glowBlue, 12);
-  addSphere(agv, 0.055, [0.34, 0.62, -0.22], materials.glowGreen, 12);
-
-  [-0.32, 0.32].forEach((x) => {
-    [-0.24, 0.24].forEach((z) => {
-      const wheel = addCylinder(agv, 0.105, 0.105, 0.09, [x, 0.13, z], materials.rubber, 18);
-      wheel.rotation.z = Math.PI / 2;
-    });
-  });
-
-  return agv;
-}
-
-function createCargoCrate(parent, position, material = materials.crate) {
-  const cargo = new THREE.Group();
-  cargo.position.set(...position);
-  parent.add(cargo);
-
-  addBox(cargo, [0.5, 0.26, 0.36], [0, 0, 0], material);
-  addBox(cargo, [0.56, 0.045, 0.4], [0, 0.15, 0], materials.darkSteel);
-  addBox(cargo, [0.08, 0.28, 0.42], [0, 0, 0], materials.darkSteel);
-  addSphere(cargo, 0.045, [-0.18, 0.15, 0.18], materials.glowGreen, 10);
-  addSphere(cargo, 0.04, [0.18, 0.15, 0.18], materials.glowBlue, 10);
-
-  return cargo;
-}
-
-function createProductionItem(kind, index) {
-  const item = new THREE.Group();
-  item.userData.kind = kind;
-  item.userData.index = index;
-
-  if (kind === "crate") {
-    addBox(item, [0.7, 0.54, 0.58], [0, -0.02, 0], materials.crate);
-    addBox(item, [0.74, 0.07, 0.62], [0, 0.24, 0], materials.darkSteel);
-    addBox(item, [0.74, 0.07, 0.62], [0, -0.28, 0], materials.darkSteel);
-    addBox(item, [0.07, 0.56, 0.64], [-0.26, -0.02, 0], materials.darkSteel);
-    addBox(item, [0.07, 0.56, 0.64], [0.26, -0.02, 0], materials.darkSteel);
-    addBox(item, [0.62, 0.035, 0.08], [0, 0.05, -0.33], materials.palletWood);
-    addBox(item, [0.62, 0.035, 0.08], [0, -0.11, -0.33], materials.palletWood);
-    addSphere(item, 0.045, [-0.24, 0.18, 0.31], materials.brushed, 10);
-    addSphere(item, 0.045, [0.24, 0.18, 0.31], materials.brushed, 10);
-  } else if (kind === "battery") {
-    addBox(item, [0.76, 0.36, 0.48], [0, 0, 0], materials.battery);
-    addBox(item, [0.82, 0.05, 0.52], [0, 0.21, 0], materials.darkSteel);
-    addBox(item, [0.16, 0.13, 0.18], [-0.3, 0.3, 0], materials.brushed);
-    addBox(item, [0.16, 0.13, 0.18], [0.3, 0.3, 0], materials.brushed);
-    addBox(item, [0.08, 0.42, 0.54], [0, 0, 0], materials.darkSteel);
-    addBox(item, [0.46, 0.035, 0.035], [0, 0.02, 0.28], materials.glowGreen);
-    addSphere(item, 0.04, [-0.22, 0.23, 0.26], materials.glowBlue, 10);
-  } else if (kind === "chassis") {
-    addBox(item, [0.92, 0.16, 0.56], [0, -0.1, 0], materials.productShell);
-    addBox(item, [0.74, 0.18, 0.4], [0, 0.08, 0], materials.glass);
-    addBox(item, [0.22, 0.08, 0.5], [-0.24, 0.24, 0], materials.brushed);
-    addBox(item, [0.22, 0.08, 0.5], [0.24, 0.24, 0], materials.brushed);
-    addCylinder(item, 0.11, 0.11, 0.08, [-0.28, -0.24, -0.22], materials.rubber, 18).rotation.z = Math.PI / 2;
-    addCylinder(item, 0.11, 0.11, 0.08, [0.28, -0.24, -0.22], materials.rubber, 18).rotation.z = Math.PI / 2;
-    addCylinder(item, 0.11, 0.11, 0.08, [-0.28, -0.24, 0.22], materials.rubber, 18).rotation.z = Math.PI / 2;
-    addCylinder(item, 0.11, 0.11, 0.08, [0.28, -0.24, 0.22], materials.rubber, 18).rotation.z = Math.PI / 2;
-  } else if (kind === "finished") {
-    addBox(item, [0.82, 0.3, 0.5], [0, -0.04, 0], materials.productShell);
-    addBox(item, [0.54, 0.22, 0.36], [0, 0.22, 0], materials.glass);
-    addSphere(item, 0.075, [-0.28, 0.18, 0.25], materials.glowGreen, 12);
-    addSphere(item, 0.075, [0.28, 0.18, 0.25], materials.glowBlue, 12);
-    addBox(item, [0.2, 0.08, 0.56], [0, -0.24, 0], materials.productDark);
-    addBox(item, [0.62, 0.045, 0.07], [0, 0.02, -0.28], materials.brushed);
-    addCylinder(item, 0.06, 0.06, 0.52, [0, 0.34, 0], materials.darkSteel, 14).rotation.x = Math.PI / 2;
-  } else {
-    addBox(item, [0.72, 0.34, 0.48], [0, 0, 0], materials.reject);
-    addBox(item, [0.82, 0.08, 0.08], [0, 0.25, 0], materials.warningBlack);
-    addBox(item, [0.08, 0.08, 0.58], [0, 0.25, 0], materials.warningBlack);
-    addBox(item, [0.5, 0.045, 0.5], [0.04, -0.23, 0], materials.darkSteel);
-    addSphere(item, 0.075, [0.3, 0.2, 0.22], materials.glowRed, 12);
-    addSphere(item, 0.04, [-0.22, 0.21, 0.22], materials.brushed, 10);
-  }
-
-  scene.add(item);
-  return item;
-}
-
-function createHandledPart(parent, position, accent = materials.battery) {
-  const part = new THREE.Group();
-  part.position.set(...position);
-  parent.add(part);
-
-  addBox(part, [0.48, 0.24, 0.34], [0, 0, 0], accent);
-  addBox(part, [0.54, 0.045, 0.38], [0, 0.145, 0], materials.darkSteel);
-  addBox(part, [0.08, 0.28, 0.4], [0, 0, 0], materials.darkSteel);
-  addBox(part, [0.28, 0.035, 0.035], [0, 0.025, 0.22], materials.glowGreen);
-  addSphere(part, 0.045, [-0.17, 0.17, 0.18], materials.glowBlue, 10);
-  addSphere(part, 0.04, [0.17, 0.17, 0.18], materials.brushed, 10);
-
-  return part;
-}
-
-function createTriangulatedPrototype(parent, position, rotationY = 0) {
-  const prototype = new THREE.Group();
-  prototype.position.set(...position);
-  prototype.rotation.y = rotationY;
-  parent.add(prototype);
-
-  addBox(prototype, [1.55, 0.12, 1.0], [0, 0.62, 0], materials.darkSteel);
-  addBox(prototype, [1.35, 0.055, 0.82], [0, 0.72, 0], materials.brushed);
-  [-0.6, 0.6].forEach((x) => {
-    [-0.36, 0.36].forEach((z) => {
-      addBox(prototype, [0.08, 0.72, 0.08], [x, 0.3, z], materials.brushed);
-    });
-  });
-
-  const positions = [
-    -0.56, 0.82, -0.36,
-    0, 0.94, -0.38,
-    0.56, 0.8, -0.36,
-    -0.6, 0.92, 0,
-    0, 1.12, 0.02,
-    0.6, 0.9, 0,
-    -0.56, 0.8, 0.36,
-    0, 0.96, 0.38,
-    0.56, 0.82, 0.36,
-  ];
-  const uvs = [
-    0, 0,
-    0.5, 0,
-    1, 0,
-    0, 0.5,
-    0.5, 0.5,
-    1, 0.5,
-    0, 1,
-    0.5, 1,
-    1, 1,
-  ];
-  const indices = [
-    0, 3, 1,
-    1, 3, 4,
-    1, 4, 2,
-    2, 4, 5,
-    3, 6, 4,
-    4, 6, 7,
-    4, 7, 5,
-    5, 7, 8,
-  ];
-  const meshTexture = makeCheckerTexture("#d8eef6", "#5a93a7", 128, 4);
-  meshTexture.repeat.set(1, 1);
-  const meshMaterial = new THREE.MeshStandardMaterial({
-    map: meshTexture,
-    color: 0xffffff,
-    metalness: 0.12,
-    roughness: 0.48,
-    side: THREE.DoubleSide,
-  });
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-
-  const mesh = shadow(new THREE.Mesh(geometry, meshMaterial));
-  prototype.add(mesh);
-
-  const wire = new THREE.Mesh(
-    geometry,
-    new THREE.MeshBasicMaterial({ color: 0x10242c, wireframe: true, transparent: true, opacity: 0.62 }),
-  );
-  prototype.add(wire);
-
-  const normalPositions = [];
-  const normalAttribute = geometry.getAttribute("normal");
-  for (let i = 0; i < positions.length; i += 3) {
-    const vertex = new THREE.Vector3(positions[i], positions[i + 1], positions[i + 2]);
-    const normal = new THREE.Vector3(
-      normalAttribute.getX(i / 3),
-      normalAttribute.getY(i / 3),
-      normalAttribute.getZ(i / 3),
-    );
-    normalPositions.push(vertex.x, vertex.y, vertex.z);
-    normalPositions.push(vertex.x + normal.x * 0.22, vertex.y + normal.y * 0.22, vertex.z + normal.z * 0.22);
-    addSphere(prototype, 0.035, [vertex.x, vertex.y, vertex.z], materials.glowBlue, 8);
-  }
-  const normalGeometry = new THREE.BufferGeometry();
-  normalGeometry.setAttribute("position", new THREE.Float32BufferAttribute(normalPositions, 3));
-  prototype.add(new THREE.LineSegments(normalGeometry, new THREE.LineBasicMaterial({ color: 0x68f5a0 })));
-
-  addBox(prototype, [0.88, 0.045, 0.08], [0, 0.77, -0.48], materials.glowGreen);
-  addBox(prototype, [0.12, 0.045, 0.38], [-0.58, 0.77, 0], materials.glowBlue);
-  addBox(prototype, [0.12, 0.045, 0.38], [0.58, 0.77, 0], materials.glowRed);
-
-  return prototype;
-}
-
-function createMassSpringCable(parent, position) {
-  const cable = new THREE.Group();
-  cable.position.set(...position);
-  parent.add(cable);
-
-  addBox(cable, [0.72, 0.08, 0.18], [0, 0.08, 0], materials.darkSteel);
-  addBox(cable, [0.2, 0.28, 0.2], [0, -0.08, 0], materials.brushed);
-  addSphere(cable, 0.07, [0.25, -0.02, 0.04], materials.glowGreen, 10);
-  addSphere(cable, 0.055, [-0.25, -0.02, 0.04], materials.glowBlue, 10);
-
-  const count = 7;
-  const restLength = 0.24;
-  const particles = [];
-  const spheres = [];
-  for (let i = 0; i < count; i += 1) {
-    const particle = {
-      position: new THREE.Vector3(Math.sin(i * 0.8) * 0.04, -0.18 - i * restLength, Math.cos(i * 0.65) * 0.035),
-      velocity: new THREE.Vector3(),
-      force: new THREE.Vector3(),
-      fixed: i === 0,
-    };
-    particles.push(particle);
-    const material = i === count - 1 ? materials.glowRed : i % 2 === 0 ? materials.glowBlue : materials.brushed;
-    const radius = i === count - 1 ? 0.085 : 0.045;
-    spheres.push(addSphere(cable, radius, particle.position.toArray(), material, 12));
-  }
-
-  const linePositions = new Float32Array((count - 1) * 2 * 3);
-  const lineGeometry = new THREE.BufferGeometry();
-  lineGeometry.setAttribute("position", new THREE.BufferAttribute(linePositions, 3));
-  const line = new THREE.LineSegments(lineGeometry, new THREE.LineBasicMaterial({ color: 0xffd35a }));
-  cable.add(line);
-
-  const sensor = addBox(cable, [0.22, 0.16, 0.12], [0, particles[count - 1].position.y - 0.12, 0], materials.warningBlack);
-  sensor.userData.followIndex = count - 1;
-
-  cable.userData.particles = particles;
-  cable.userData.spheres = spheres;
-  cable.userData.lineGeometry = lineGeometry;
-  cable.userData.sensor = sensor;
-  cable.userData.restLength = restLength;
-  cable.userData.stiffness = 34;
-  cable.userData.damping = 1.7;
-  cable.userData.mass = 0.18;
-  cable.userData.floorY = -1.82;
-
-  return cable;
-}
-
-const springGravity = new THREE.Vector3(0, -3.4, 0);
-const springWind = new THREE.Vector3();
-const springDelta = new THREE.Vector3();
-const springRelativeVelocity = new THREE.Vector3();
-
-function updateMassSpringCable(cable, delta, time) {
-  if (delta <= 0) return;
-
-  const particles = cable.userData.particles;
-  const substeps = 3;
-  const step = Math.min(delta, 1 / 30) / substeps;
-  springWind.set(Math.sin(time * 1.7) * 0.85, 0, Math.cos(time * 1.1) * 0.45);
-
-  for (let substep = 0; substep < substeps; substep += 1) {
-    particles[0].position.set(Math.sin(time * 1.2) * 0.08, -0.18 + Math.sin(time * 1.7) * 0.025, 0);
-    particles[0].velocity.set(0, 0, 0);
-
-    particles.forEach((particle, index) => {
-      particle.force.set(0, 0, 0);
-      if (!particle.fixed) {
-        particle.force.addScaledVector(springGravity, cable.userData.mass);
-        particle.force.addScaledVector(springWind, 0.04 + index * 0.008);
-      }
-    });
-
-    for (let i = 0; i < particles.length - 1; i += 1) {
-      const a = particles[i];
-      const b = particles[i + 1];
-      const length = Math.max(springDelta.subVectors(b.position, a.position).length(), 0.0001);
-      const direction = springDelta.multiplyScalar(1 / length);
-      const stretch = length - cable.userData.restLength;
-      const dampingForce = cable.userData.damping * springRelativeVelocity.subVectors(b.velocity, a.velocity).dot(direction);
-      const force = direction.multiplyScalar(cable.userData.stiffness * stretch + dampingForce);
-
-      if (!a.fixed) a.force.add(force);
-      if (!b.fixed) b.force.sub(force);
-    }
-
-    particles.forEach((particle) => {
-      if (particle.fixed) return;
-      const acceleration = particle.force.multiplyScalar(1 / cable.userData.mass);
-      particle.velocity.addScaledVector(acceleration, step);
-      particle.velocity.multiplyScalar(0.992);
-      particle.position.addScaledVector(particle.velocity, step);
-      if (particle.position.y < cable.userData.floorY) {
-        particle.position.y = cable.userData.floorY;
-        particle.velocity.y *= -0.28;
-        particle.velocity.x *= 0.8;
-        particle.velocity.z *= 0.8;
-      }
-    });
-  }
-
-  particles.forEach((particle, index) => {
-    cable.userData.spheres[index].position.copy(particle.position);
-  });
-  const lineAttribute = cable.userData.lineGeometry.getAttribute("position");
-  let cursor = 0;
-  for (let i = 0; i < particles.length - 1; i += 1) {
-    const a = particles[i].position;
-    const b = particles[i + 1].position;
-    lineAttribute.setXYZ(cursor, a.x, a.y, a.z);
-    lineAttribute.setXYZ(cursor + 1, b.x, b.y, b.z);
-    cursor += 2;
-  }
-  lineAttribute.needsUpdate = true;
-  const finalParticle = particles[cable.userData.sensor.userData.followIndex];
-  cable.userData.sensor.position.set(finalParticle.position.x, finalParticle.position.y - 0.13, finalParticle.position.z);
-  cable.userData.sensor.rotation.z = Math.sin(time * 2.2) * 0.16;
-}
-
-function createTechnician(parent, position, rotationY = 0) {
-  const technician = new THREE.Group();
-  technician.position.set(...position);
-  technician.rotation.y = rotationY;
-  parent.add(technician);
-
-  const body = new THREE.Group();
-  technician.add(body);
-
-  const torso = addCylinder(body, 0.27, 0.33, 0.7, [0, 0.92, 0], materials.operatorJacket, 28);
-  torso.scale.z = 0.72;
-  addCylinder(body, 0.24, 0.3, 0.16, [0, 0.55, 0], materials.operatorSuit, 24).scale.z = 0.72;
-  addBox(body, [0.58, 0.12, 0.22], [0, 1.26, 0], materials.operatorSuit);
-  addBox(body, [0.08, 0.56, 0.035], [-0.13, 0.95, -0.235], materials.cautionPaint);
-  addBox(body, [0.08, 0.56, 0.035], [0.13, 0.95, -0.235], materials.cautionPaint);
-  addBox(body, [0.38, 0.055, 0.038], [0, 1.12, -0.238], materials.safetyWhite);
-
-  const badgeMaterial = new THREE.MeshStandardMaterial({
-    map: makeLabelTexture("QA", "#f5efe0", "#1d2528"),
-    roughness: 0.42,
-    metalness: 0.04,
-  });
-  const badge = shadow(new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.085), badgeMaterial));
-  badge.position.set(0.19, 1.03, -0.258);
-  badge.rotation.y = Math.PI;
-  body.add(badge);
-
-  addCylinder(body, 0.075, 0.08, 0.12, [0, 1.32, 0], materials.operatorSkin, 16);
-
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.48, 0);
-  body.add(headPivot);
-  addSphere(headPivot, 0.19, [0, 0, 0], materials.operatorSkin, 28);
-  addSphere(headPivot, 0.018, [-0.062, 0.035, -0.178], materials.warningBlack, 10);
-  addSphere(headPivot, 0.018, [0.062, 0.035, -0.178], materials.warningBlack, 10);
-  addBox(headPivot, [0.2, 0.055, 0.025], [0, -0.035, -0.185], materials.operatorVisor);
-
-  const helmetCap = shadow(
-    new THREE.Mesh(
-      new THREE.SphereGeometry(0.23, 30, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
-      materials.operatorHelmet,
-    ),
-  );
-  helmetCap.position.set(0, 0.06, 0);
-  helmetCap.scale.set(1.08, 0.78, 1.0);
-  headPivot.add(helmetCap);
-  const brim = addCylinder(headPivot, 0.245, 0.245, 0.035, [0, 0.035, -0.015], materials.operatorHelmet, 28);
-  brim.scale.z = 0.76;
-
-  function createArm(side, shoulderZ) {
-    const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.35, 1.2, shoulderZ);
-    shoulder.rotation.z = -side * 0.22;
-    shoulder.rotation.x = -0.18;
-    body.add(shoulder);
-
-    addCylinder(shoulder, 0.054, 0.064, 0.42, [0, -0.21, 0], materials.operatorSuit, 16);
-    addSphere(shoulder, 0.072, [0, -0.43, 0], materials.darkSteel, 16);
-
-    const forearm = new THREE.Group();
-    forearm.position.set(0, -0.43, 0);
-    forearm.rotation.x = -0.92;
-    forearm.rotation.z = side * 0.1;
-    shoulder.add(forearm);
-
-    addCylinder(forearm, 0.044, 0.052, 0.36, [0, -0.18, 0], materials.operatorSuit, 16);
-    addSphere(forearm, 0.06, [0, -0.39, 0], materials.operatorSkin, 16);
-
-    return { shoulder, forearm };
-  }
-
-  const leftArm = createArm(-1, -0.015);
-  const rightArm = createArm(1, -0.02);
-
-  function createLeg(side) {
-    const hip = new THREE.Group();
-    hip.position.set(side * 0.14, 0.56, 0);
-    hip.rotation.z = side * 0.05;
-    body.add(hip);
-
-    addCylinder(hip, 0.07, 0.08, 0.48, [0, -0.24, 0], materials.operatorSuit, 16);
-    addSphere(hip, 0.072, [0, -0.5, 0], materials.darkSteel, 16);
-    addBox(hip, [0.17, 0.1, 0.34], [0, -0.62, -0.065], materials.rubber);
-
-    return hip;
-  }
-
-  const leftLeg = createLeg(-1);
-  const rightLeg = createLeg(1);
-
-  const tablet = new THREE.Group();
-  tablet.position.set(0, 0.78, -0.42);
-  tablet.rotation.x = -0.72;
-  body.add(tablet);
-  addBox(tablet, [0.46, 0.035, 0.32], [0, 0, 0], materials.warningBlack);
-  addBox(tablet, [0.34, 0.04, 0.21], [0, 0.022, 0], materials.tabletScreen);
-  addBox(tablet, [0.22, 0.043, 0.025], [0, 0.047, -0.06], materials.glowGreen);
-  addBox(tablet, [0.14, 0.043, 0.025], [0, 0.048, 0.01], materials.glowBlue);
-
-  addPipe(body, [-0.18, 1.18, 0.03], [-0.38, 1.45, 0.03], 0.018, materials.brushed);
-  addPipe(body, [0.18, 1.18, 0.03], [0.38, 1.45, 0.03], 0.018, materials.brushed);
-
-  technician.userData.body = body;
-  technician.userData.headPivot = headPivot;
-  technician.userData.leftArm = leftArm;
-  technician.userData.rightArm = rightArm;
-  technician.userData.leftLeg = leftLeg;
-  technician.userData.rightLeg = rightLeg;
-  technician.userData.tablet = tablet;
-
-  return technician;
-}
-
-function animateTechnician(technician, time) {
-  const { body, headPivot, leftArm, rightArm, leftLeg, rightLeg, tablet } = technician.userData;
-  const breathing = Math.sin(time * 1.35) * 0.012;
-  const handCheck = Math.sin(time * 2.1);
-
-  body.position.y = breathing;
-  body.rotation.y = Math.sin(time * 0.42) * 0.035;
-  headPivot.rotation.y = Math.sin(time * 0.8) * 0.18;
-  headPivot.rotation.x = 0.035 + Math.sin(time * 1.15) * 0.035;
-
-  leftArm.shoulder.rotation.set(-0.22 + handCheck * 0.025, 0, 0.25);
-  leftArm.forearm.rotation.set(-0.94 + Math.sin(time * 1.6) * 0.045, 0, -0.1);
-  rightArm.shoulder.rotation.set(-0.34 + handCheck * 0.04, 0, -0.28);
-  rightArm.forearm.rotation.set(-1.04 + Math.cos(time * 1.75) * 0.055, 0, 0.12);
-
-  leftLeg.rotation.z = -0.035 + Math.sin(time * 0.8) * 0.015;
-  rightLeg.rotation.z = 0.04 - Math.sin(time * 0.8) * 0.015;
-  tablet.rotation.x = -0.72 + Math.sin(time * 1.7) * 0.035;
 }
 
 const factory = new THREE.Group();
@@ -1370,14 +65,20 @@ factory.add(floor);
 
 const backWall = addBox(factory, [30, 6.2, 0.28], [0, 3.1, -9.1], materials.wall);
 const leftWall = addBox(factory, [0.28, 6.2, 22], [-14.9, 3.1, 0], materials.wall);
-const rightServiceWall = addBox(factory, [0.28, 4.4, 12], [14.9, 2.2, -2.2], materials.wall);
+const rightServiceWall = [
+  addBox(factory, [0.28, 4.4, 7.2], [14.9, 2.2, -4.6], materials.wall),
+  addBox(factory, [0.28, 4.4, 2.5], [14.9, 2.2, 2.55], materials.wall),
+];
 leftWall.material = materials.wall;
 backWall.receiveShadow = true;
-rightServiceWall.receiveShadow = true;
+rightServiceWall.forEach((wall) => {
+  wall.receiveShadow = true;
+});
 
 addBox(factory, [30, 0.18, 0.4], [0, 5.95, -8.7], materials.darkSteel);
 addBox(factory, [0.4, 0.18, 22], [-14.5, 5.95, 0], materials.darkSteel);
-addBox(factory, [0.4, 0.18, 12], [14.5, 4.28, -2.2], materials.darkSteel);
+addBox(factory, [0.4, 0.18, 7.2], [14.5, 4.28, -4.6], materials.darkSteel);
+addBox(factory, [0.4, 0.18, 2.5], [14.5, 4.28, 2.55], materials.darkSteel);
 for (let x = -13; x <= 13; x += 3.25) {
   addBox(factory, [0.12, 5.4, 0.18], [x, 2.75, -8.82], materials.darkSteel);
 }
@@ -1507,13 +208,40 @@ createCableTray(factory, [
 const roomGroup = new THREE.Group();
 factory.add(roomGroup);
 const slidingDoors = [];
+const STANDARD_DOOR_HEIGHT = 2.7;
+const ANNEX_DOOR_HEIGHT = 3.15;
+
+function createElevatorLanding(parent, position, rotationY, label) {
+  const lift = new THREE.Group();
+  lift.position.set(...position);
+  lift.rotation.y = rotationY;
+  parent.add(lift);
+
+  addBox(lift, [1.85, 2.75, 0.16], [0, 1.38, 0], materials.darkSteel);
+  addBox(lift, [0.12, 2.95, 0.24], [-1.02, 1.48, -0.02], materials.yellow);
+  addBox(lift, [0.12, 2.95, 0.24], [1.02, 1.48, -0.02], materials.yellow);
+  addBox(lift, [2.16, 0.14, 0.26], [0, 2.94, -0.02], materials.yellow);
+  addBox(lift, [0.82, 2.12, 0.07], [-0.41, 1.23, -0.1], materials.glassWall);
+  addBox(lift, [0.82, 2.12, 0.07], [0.41, 1.23, -0.1], materials.glassWall);
+  addBox(lift, [1.62, 0.08, 0.08], [0, 2.28, -0.16], materials.brushed);
+  addBox(lift, [1.62, 0.08, 0.08], [0, 0.46, -0.16], materials.brushed);
+  addBox(lift, [1.86, 0.045, 0.72], [0, 0.068, -0.58], materials.zoneBlue);
+  addBox(lift, [1.96, 0.06, 0.12], [0, 0.08, -0.94], materials.hazard);
+  addSphere(lift, 0.06, [1.18, 1.64, -0.16], materials.glowGreen, 12);
+  addSphere(lift, 0.045, [1.18, 1.42, -0.16], materials.glowBlue, 12);
+  createFloorLabel(lift, label, [0, 0.076, -1.06], [1.2, 0.34], 0, "#f6c453");
+
+  return lift;
+}
 
 // Storage room: separated from the assembly floor by partial walls and a door.
 createPartitionWall(roomGroup, [0.18, 3.0, 5.4], [-6.35, 0, 4.9], false);
 createPartitionWall(roomGroup, [4.1, 3.0, 0.18], [-8.35, 0, 2.18], false);
-createDoorFrame(roomGroup, [-7.05, 0, 2.2], 0, 1.65, 2.15);
+createDoorFrame(roomGroup, [-7.05, 0, 2.2], 0, 1.65, STANDARD_DOOR_HEIGHT);
 slidingDoors.push(createSlidingDoor(roomGroup, [-7.05, 0, 2.2], 0, 1.46, "storage"));
+createElevatorLanding(roomGroup, [-6.52, 0, 3.65], -Math.PI / 2, "LIFT");
 createFloorLabel(roomGroup, "STORAGE", [-8.95, 0.065, 6.45], [2.05, 0.62], 0, "#b86538");
+createFloorLabel(roomGroup, "LOWER STORE", [-7.85, 0.066, 3.58], [1.58, 0.38], 0, "#b86538");
 createPallet(roomGroup, [-10.4, 0, 6.35], Math.PI / 2);
 createPallet(roomGroup, [-8.6, 0, 6.55], Math.PI / 2);
 createPallet(roomGroup, [-7.25, 0, 5.35], Math.PI / 2);
@@ -1529,7 +257,7 @@ addBox(roomGroup, [0.08, 0.04, 1.75], [-8.15, 0.055, 4.72], materials.cautionPai
 createPartitionWall(roomGroup, [5.3, 2.8, 0.16], [7.25, 0, 1.45], true);
 createPartitionWall(roomGroup, [0.16, 2.8, 4.6], [4.65, 0, 3.7], true);
 createPartitionWall(roomGroup, [0.16, 2.8, 4.6], [9.85, 0, 3.7], true);
-createDoorFrame(roomGroup, [4.65, 0, 2.35], Math.PI / 2, 1.45, 2.1);
+createDoorFrame(roomGroup, [4.65, 0, 2.35], Math.PI / 2, 1.45, STANDARD_DOOR_HEIGHT);
 slidingDoors.push(createSlidingDoor(roomGroup, [4.65, 0, 2.35], Math.PI / 2, 1.32, "control"));
 createFloorLabel(roomGroup, "CONTROL", [7.25, 0.067, 5.75], [2.0, 0.62], 0, "#3a725f");
 addBox(roomGroup, [3.1, 0.08, 0.42], [7.25, 1.52, 1.58], materials.brushed);
@@ -1541,16 +269,10 @@ addSphere(roomGroup, 0.055, [8.28, 1.3, 4.42], materials.glowBlue, 12);
 addSphere(roomGroup, 0.055, [8.54, 1.3, 4.42], materials.glowRed, 12);
 const technician = createTechnician(roomGroup, [6.35, 0, 3.72], -0.08);
 createFloorLabel(roomGroup, "OPERATOR", [6.35, 0.069, 3.06], [1.55, 0.38], 0, "#3a725f");
+createElevatorLanding(roomGroup, [9.72, 0, 5.25], Math.PI / 2, "LIFT");
+createFloorLabel(roomGroup, "UPPER ROOM", [8.42, 0.071, 5.18], [1.58, 0.38], 0, "#3a725f");
 
-// Inspection/service room: side glass panels plus an open guarded transfer window for the robot.
-createPartitionWall(roomGroup, [1.35, 2.65, 0.16], [-5.78, 0, -2.28], true);
-createPartitionWall(roomGroup, [1.35, 2.65, 0.16], [-2.42, 0, -2.28], true);
-createPartitionWall(roomGroup, [0.16, 2.65, 3.95], [-6.75, 0, -4.2], true);
-createDoorFrame(roomGroup, [-4.1, 0, -2.28], 0, 1.85, 2.12);
-addPipe(roomGroup, [-4.92, 0.8, -2.17], [-4.92, 2.35, -2.17], 0.018, materials.glowBlue);
-addPipe(roomGroup, [-4.52, 0.8, -2.17], [-4.52, 2.35, -2.17], 0.018, materials.glowBlue);
-addPipe(roomGroup, [-3.68, 0.8, -2.17], [-3.68, 2.35, -2.17], 0.018, materials.glowBlue);
-addPipe(roomGroup, [-3.28, 0.8, -2.17], [-3.28, 2.35, -2.17], 0.018, materials.glowBlue);
+// Inspection/service room: open transfer area so the robot arm path stays clear.
 createFloorLabel(roomGroup, "INSPECT", [-4.1, 0.068, -5.75], [1.85, 0.56], 0, "#f6c453");
 createFloorDrain(roomGroup, [-5.75, 0.077, -5.18], -0.35);
 createSafetyBollard(roomGroup, [-6.05, 0, -2.58], 0.82);
@@ -1561,9 +283,128 @@ createFloorLabel(roomGroup, "ROBOT CLEAR", [-4.1, 0.073, -2.05], [1.55, 0.34], 0
 createTriangulatedPrototype(roomGroup, [-2.85, 0, -5.05], 0.16);
 createFloorLabel(roomGroup, "TRI MESH", [-2.65, 0.074, -5.82], [1.35, 0.32], 0, "#5a93a7");
 
+// Annex tunnel and two separated work rooms. Walk mode can roam through the tunnel into both rooms.
+const annexFloorMaterial = materials.floor.clone();
+annexFloorMaterial.map = materials.floor.map;
+annexFloorMaterial.bumpMap = materials.floor.bumpMap;
+annexFloorMaterial.needsUpdate = true;
+addBox(roomGroup, [5.4, 0.04, 2.45], [17.55, 0.02, 5.75], annexFloorMaterial);
+addBox(roomGroup, [3.75, 0.04, 10.8], [19.25, 0.021, 0.35], annexFloorMaterial);
+addBox(roomGroup, [3.75, 0.04, 1.7], [19.25, 0.02, -5.9], annexFloorMaterial);
+addBox(roomGroup, [2.65, 0.04, 2.32], [16.12, 0.022, 0.15], annexFloorMaterial);
+addBox(roomGroup, [10.2, 0.04, 8.1], [25.15, 0.022, 5.78], annexFloorMaterial);
+addBox(roomGroup, [10.2, 0.04, 7.25], [25.15, 0.023, -4.85], annexFloorMaterial);
+
+addBox(roomGroup, [1.8, 3.1, 0.16], [15.85, 1.55, 4.42], materials.glassWall);
+addBox(roomGroup, [5.2, 3.1, 0.16], [17.55, 1.55, 7.08], materials.glassWall);
+addBox(roomGroup, [0.16, 2.9, 3.85], [17.32, 1.45, -2.93], materials.wall);
+addBox(roomGroup, [0.16, 2.9, 1.72], [17.32, 1.45, -5.72], materials.wall);
+addBox(roomGroup, [0.16, 2.9, 3.05], [17.32, 1.45, 2.83], materials.wall);
+createPartitionWall(roomGroup, [2.65, 3.1, 0.18], [18.66, 0, -6.76], false);
+createPartitionWall(roomGroup, [0.18, 3.1, 7.2], [14.88, 0, -4.6], false);
+createPartitionWall(roomGroup, [0.18, 3.1, 3.05], [14.88, 0, 2.78], false);
+[-0.85, 0.85].forEach((offset) => {
+  const isLowerRail = offset < 0;
+  const railWidth = isLowerRail ? 1.8 : 5.0;
+  const railX = isLowerRail ? 15.85 : 17.55;
+  addBox(roomGroup, [railWidth, 0.24, 0.12], [railX, 0.36, 5.75 + offset * 1.22], materials.darkSteel);
+  addBox(roomGroup, [railWidth, 0.08, 0.1], [railX, 3.12, 5.75 + offset * 1.22], materials.brushed);
+});
+for (let x = 15.2; x <= 19.1; x += 1.3) {
+  if (x <= 16.5) {
+    addBox(roomGroup, [0.08, 2.55, 0.18], [x, 1.52, 4.42], materials.darkSteel);
+  }
+  addBox(roomGroup, [0.08, 2.55, 0.18], [x, 1.52, 7.08], materials.darkSteel);
+  addBox(roomGroup, [0.18, 0.08, 2.55], [x, 3.28, 5.75], materials.cableTray);
+}
+for (let z = -4.7; z <= 3.7; z += 1.6) {
+  if (z < -1.0 || z > 1.3) {
+    addBox(roomGroup, [0.18, 2.65, 0.08], [17.32, 1.52, z], materials.darkSteel);
+  }
+  addBox(roomGroup, [3.4, 0.08, 0.14], [19.25, 3.34, z], materials.cableTray);
+}
+addBox(roomGroup, [0.18, 2.65, 0.08], [17.32, 1.52, -6.45], materials.darkSteel);
+addBox(roomGroup, [3.4, 0.08, 0.14], [19.25, 3.34, -6.45], materials.cableTray);
+addBox(roomGroup, [5.25, 0.045, 0.08], [17.55, 0.074, 4.62], materials.cautionPaint);
+addBox(roomGroup, [5.25, 0.045, 0.08], [17.55, 0.075, 6.88], materials.cautionPaint);
+addBox(roomGroup, [0.08, 0.045, 10.3], [17.72, 0.076, 0.42], materials.cautionPaint);
+addBox(roomGroup, [0.08, 0.045, 10.3], [20.78, 0.077, 0.42], materials.cautionPaint);
+addBox(roomGroup, [0.08, 0.045, 1.55], [17.72, 0.076, -5.62], materials.cautionPaint);
+addBox(roomGroup, [0.08, 0.045, 1.55], [20.78, 0.077, -5.62], materials.cautionPaint);
+addBox(roomGroup, [2.45, 0.045, 0.08], [16.1, 0.078, -0.96], materials.cautionPaint);
+addBox(roomGroup, [2.45, 0.045, 0.08], [16.1, 0.079, 1.25], materials.cautionPaint);
+addBox(roomGroup, [0.08, 0.045, 2.15], [14.95, 0.08, 0.16], materials.cautionPaint);
+addBox(roomGroup, [0.18, 0.08, 4.2], [18.35, 3.42, 2.65], materials.lampGlow);
+addBox(roomGroup, [0.18, 0.08, 4.2], [20.15, 3.42, -2.8], materials.lampGlow);
+addBox(roomGroup, [2.45, 0.08, 0.18], [16.72, 3.42, 5.75], materials.lampGlow);
+addPipe(roomGroup, [17.86, 3.58, 5.52], [17.86, 3.58, -4.85], 0.035, materials.pipeBlue);
+addPipe(roomGroup, [20.72, 3.38, 5.2], [20.72, 3.38, -5.2], 0.032, materials.pipeRed);
+addPipe(roomGroup, [17.86, 3.58, -4.85], [17.86, 3.58, -6.55], 0.035, materials.pipeBlue);
+addPipe(roomGroup, [20.72, 3.38, -5.2], [20.72, 3.38, -6.55], 0.032, materials.pipeRed);
+createVent(roomGroup, [17.42, 2.05, -1.85], Math.PI / 2);
+createVent(roomGroup, [20.88, 2.05, 2.55], -Math.PI / 2);
+createDoorFrame(roomGroup, [14.88, 0, 5.75], Math.PI / 2, 2.9, ANNEX_DOOR_HEIGHT);
+slidingDoors.push(createSlidingDoor(roomGroup, [14.88, 0, 5.75], Math.PI / 2, 2.65, "assembly"));
+createElevatorLanding(roomGroup, [17.24, 0, 0.14], Math.PI / 2, "LIFT");
+createFloorLabel(roomGroup, "ANNEX TUNNEL", [17.4, 0.071, 5.75], [2.75, 0.44], 0, "#2f6984");
+createFloorLabel(roomGroup, "ROOMS", [19.25, 0.072, 0.25], [1.32, 0.38], Math.PI / 2, "#f6c453");
+
+// Fabrication lab: prototyping, 3D printing, and CNC prep.
+createPartitionWall(roomGroup, [0.18, 3.35, 2.95], [20.0, 0, 0.25], false);
+addBox(roomGroup, [0.18, 3.35, 2.13], [20.0, 1.68, 2.79], materials.wall);
+addBox(roomGroup, [0.18, 3.35, 2.19], [20.0, 1.68, 8.74], materials.wall);
+addBox(roomGroup, [10.2, 3.35, 0.18], [25.15, 1.68, 1.72], materials.wall);
+addBox(roomGroup, [10.2, 3.35, 0.18], [25.15, 1.68, 9.84], materials.wall);
+addBox(roomGroup, [0.18, 3.35, 8.1], [30.25, 1.68, 5.78], materials.wall);
+createDoorFrame(roomGroup, [20.0, 0, 5.75], Math.PI / 2, 3.3, ANNEX_DOOR_HEIGHT);
+slidingDoors.push(createSlidingDoor(roomGroup, [20.0, 0, 5.75], Math.PI / 2, 3.0, "fabrication"));
+createFloorLabel(roomGroup, "FABRICATION", [24.35, 0.071, 9.05], [2.55, 0.6], 0, "#5a93a7");
+addBox(roomGroup, [2.75, 0.18, 1.05], [24.8, 0.72, 5.55], materials.darkSteel);
+addBox(roomGroup, [2.46, 0.06, 0.82], [24.8, 0.88, 5.55], materials.brushed);
+createTriangulatedPrototype(roomGroup, [24.8, 0.18, 5.55], 0.4);
+createFloorLabel(roomGroup, "3D PRINT", [22.15, 0.072, 7.72], [1.45, 0.38], 0, "#3a725f");
+[-0.55, 0.55].forEach((offset) => {
+  addBox(roomGroup, [0.78, 1.1, 0.72], [22.15 + offset, 0.62, 7.0], materials.darkSteel);
+  addBox(roomGroup, [0.58, 0.04, 0.48], [22.15 + offset, 1.04, 7.0], materials.glass);
+  addSphere(roomGroup, 0.055, [21.9 + offset, 1.22, 7.32], materials.glowGreen, 12);
+});
+addBox(roomGroup, [2.2, 0.12, 0.9], [27.62, 0.78, 7.2], materials.brushed);
+addCylinder(roomGroup, 0.34, 0.34, 0.72, [27.62, 1.16, 7.2], materials.productShell, 32);
+addPipe(roomGroup, [26.62, 1.35, 7.2], [28.62, 1.35, 7.2], 0.035, materials.pipeGreen);
+createStorageRack(roomGroup, [28.35, 0, 3.25], 0);
+createToolCart(roomGroup, [22.3, 0, 3.25], 0.25);
+createElectricalCabinet(roomGroup, [29.75, 0, 8.72], -Math.PI / 2);
+
+// Testing chamber: stress tests, diagnostics, and reject validation.
+addBox(roomGroup, [0.18, 3.35, 1.78], [20.0, 1.68, -7.6], materials.wall);
+addBox(roomGroup, [0.18, 3.35, 1.78], [20.0, 1.68, -2.1], materials.wall);
+addBox(roomGroup, [10.2, 3.35, 0.18], [25.15, 1.68, -8.48], materials.wall);
+addBox(roomGroup, [10.2, 3.35, 0.18], [25.15, 1.68, -1.22], materials.wall);
+addBox(roomGroup, [0.18, 3.35, 7.25], [30.25, 1.68, -4.85], materials.wall);
+createDoorFrame(roomGroup, [20.0, 0, -4.85], Math.PI / 2, 3.3, ANNEX_DOOR_HEIGHT);
+slidingDoors.push(createSlidingDoor(roomGroup, [20.0, 0, -4.85], Math.PI / 2, 3.0, "testing"));
+createFloorLabel(roomGroup, "TESTING", [24.35, 0.071, -7.72], [1.9, 0.58], 0, "#b86538");
+addBox(roomGroup, [3.9, 0.04, 2.8], [24.95, 0.058, -4.85], materials.hazard);
+addBox(roomGroup, [2.55, 0.2, 1.35], [24.95, 0.78, -4.85], materials.darkSteel);
+addBox(roomGroup, [2.2, 0.06, 1.05], [24.95, 0.95, -4.85], materials.zoneBlue);
+addBox(roomGroup, [0.16, 1.9, 0.16], [23.72, 1.65, -5.48], materials.brushed);
+addBox(roomGroup, [0.16, 1.9, 0.16], [26.18, 1.65, -5.48], materials.brushed);
+addBox(roomGroup, [2.7, 0.18, 0.18], [24.95, 2.56, -5.48], materials.brushed);
+addCylinder(roomGroup, 0.18, 0.18, 0.8, [24.95, 2.12, -5.48], materials.pipeRed, 24);
+addBox(roomGroup, [0.82, 0.34, 0.62], [24.95, 1.15, -4.85], materials.reject);
+addSphere(roomGroup, 0.08, [24.55, 1.32, -4.48], materials.glowRed, 12);
+addSphere(roomGroup, 0.08, [25.35, 1.32, -4.48], materials.glowGreen, 12);
+createMaintenancePanel(roomGroup, [29.95, 1.8, -3.25], -Math.PI / 2, materials.glowRed);
+createFloorDrain(roomGroup, [22.35, 0.078, -6.75], -0.2);
+createBarrel(roomGroup, [28.6, 0, -7.24], materials.pipeRed);
+createBarrel(roomGroup, [28.05, 0, -7.15], materials.pipeBlue);
+createFloorLabel(roomGroup, "STRESS RIG", [24.95, 0.074, -2.72], [1.65, 0.38], 0, "#f6c453");
+
 addPipe(roomGroup, [-6.62, 2.85, -2.55], [-6.62, 2.85, -5.25], 0.035, materials.pipeBlue);
 addPipe(roomGroup, [5.28, 2.95, 1.75], [9.25, 2.95, 1.75], 0.035, materials.pipeGreen);
-addCable([
+addPipe(roomGroup, [14.95, 3.1, 5.75], [20.1, 3.1, 5.75], 0.04, materials.pipeBlue);
+addPipe(roomGroup, [19.25, 3.0, 5.2], [19.25, 3.0, -5.2], 0.04, materials.pipeGreen);
+addCable(scene, [
   [5.35, 3.05, 1.85],
   [6.4, 2.75, 1.65],
   [7.5, 2.9, 1.82],
@@ -1595,6 +436,9 @@ createFloorLabel(factory, "AGV DROP", [10.85, 0.073, 8.62], [1.35, 0.36], 0, "#3
 const agvLoadCrate = createCargoCrate(scene, [-10.85, 0.62, 7.82], materials.crate);
 const agvDropCrate = createCargoCrate(scene, [10.85, 0.62, 7.82], materials.productShell);
 agvDropCrate.visible = false;
+tuneAnimatedObjectForPerformance(agv);
+tuneAnimatedObjectForPerformance(agvLoadCrate);
+tuneAnimatedObjectForPerformance(agvDropCrate);
 const agvSegments = agvPath.map((point, index) => {
   const next = agvPath[(index + 1) % agvPath.length];
   return point.distanceTo(next);
@@ -1631,9 +475,7 @@ const ceilingLights = [];
   addBox(factory, [1.7, 0.08, 0.28], [x, y, z], materials.lampGlow);
   const light = new THREE.PointLight(0xfff1cb, 9.0, 12.5, 1.58);
   light.position.set(x, y - 0.15, z);
-  light.castShadow = true;
-  light.shadow.bias = -0.00012;
-  light.shadow.radius = 3;
+  light.castShadow = false;
   ceilingLights.push(light);
   scene.add(light);
 });
@@ -1649,20 +491,33 @@ scene.add(lampLight, lampLight.target);
 const belt = new THREE.Group();
 belt.position.z = 0.2;
 scene.add(belt);
-addBox(belt, [15.6, 0.34, 2.8], [0, 0.6, 0], materials.belt);
-addBox(belt, [16.2, 0.22, 0.12], [0, 0.84, -1.55], materials.brushed);
-addBox(belt, [16.2, 0.22, 0.12], [0, 0.84, 1.55], materials.brushed);
-addBox(belt, [16.5, 0.12, 0.42], [0, 0.34, -1.76], materials.darkSteel);
-addBox(belt, [16.5, 0.12, 0.42], [0, 0.34, 1.76], materials.darkSteel);
+addBox(belt, [16.1, 0.18, 2.72], [0, 0.62, 0], materials.darkSteel);
+addBox(belt, [15.75, 0.08, 2.28], [0, 0.92, 0], materials.belt);
+addBox(belt, [16.15, 0.14, 0.16], [0, 1.04, -1.3], materials.brushed);
+addBox(belt, [16.15, 0.14, 0.16], [0, 1.04, 1.3], materials.brushed);
+addBox(belt, [16.4, 0.2, 0.16], [0, 0.78, -1.47], materials.darkSteel);
+addBox(belt, [16.4, 0.2, 0.16], [0, 0.78, 1.47], materials.darkSteel);
+addBox(belt, [15.7, 0.035, 0.045], [0, 0.975, -0.72], materials.brushed);
+addBox(belt, [15.7, 0.035, 0.045], [0, 0.976, 0.72], materials.brushed);
 
-for (let x = -7.6; x <= 7.6; x += 0.8) {
-  const roller = addCylinder(belt, 0.17, 0.17, 3.1, [x, 0.82, 0], materials.darkSteel, 24);
-  roller.rotation.z = Math.PI / 2;
+for (let x = -7.65; x <= 7.65; x += 0.85) {
+  const roller = addCylinder(belt, 0.105, 0.105, 2.38, [x, 0.8, 0], materials.brushed, 24);
+  roller.rotation.x = Math.PI / 2;
+  addBox(belt, [0.055, 0.035, 2.12], [x, 0.985, 0], materials.safetyWhite);
 }
 
+[-7.95, 7.95].forEach((x) => {
+  const endDrum = addCylinder(belt, 0.22, 0.22, 2.52, [x, 0.88, 0], materials.darkSteel, 32);
+  endDrum.rotation.x = Math.PI / 2;
+  addBox(belt, [0.12, 0.42, 0.18], [x, 0.72, -1.38], materials.brushed);
+  addBox(belt, [0.12, 0.42, 0.18], [x, 0.72, 1.38], materials.brushed);
+});
+
 for (let x = -7.8; x <= 7.8; x += 2.6) {
-  addBox(belt, [0.16, 1.0, 0.16], [x, 0.05, -1.58], materials.darkSteel);
-  addBox(belt, [0.16, 1.0, 0.16], [x, 0.05, 1.58], materials.darkSteel);
+  addBox(belt, [0.16, 0.78, 0.16], [x, 0.28, -1.47], materials.darkSteel);
+  addBox(belt, [0.16, 0.78, 0.16], [x, 0.28, 1.47], materials.darkSteel);
+  addBox(belt, [0.7, 0.08, 0.16], [x, 0.3, -1.47], materials.brushed);
+  addBox(belt, [0.7, 0.08, 0.16], [x, 0.3, 1.47], materials.brushed);
 }
 
 const hazardFront = addBox(factory, [16.4, 0.04, 0.42], [0, 0.025, 1.82], materials.hazard);
@@ -1675,155 +530,12 @@ const lampHead = addCylinder(lamp, 0.48, 0.23, 0.42, [-4.7, 4.35, 1.7], material
 lampHead.rotation.x = Math.PI;
 addSphere(lamp, 0.16, [-4.7, 4.06, 1.7], materials.lampGlow, 16);
 
-function createParallelGripper(parent) {
-  const gripper = new THREE.Group();
-  parent.add(gripper);
-
-  addBox(gripper, [0.18, 0.52, 0.34], [0.18, 0, -0.02], materials.brushed);
-  addBox(gripper, [0.16, 0.62, 0.12], [0.3, 0, 0.16], materials.darkSteel);
-  addBox(gripper, [0.16, 0.62, 0.12], [0.3, 0, -0.2], materials.darkSteel);
-  addCylinder(gripper, 0.09, 0.09, 0.46, [0.08, 0, -0.02], materials.darkSteel, 18).rotation.x = Math.PI / 2;
-  addSphere(gripper, 0.055, [0.36, 0.24, 0.16], materials.glowGreen, 10);
-  addSphere(gripper, 0.045, [0.36, -0.24, 0.16], materials.glowRed, 10);
-
-  const leftJaw = new THREE.Group();
-  const rightJaw = new THREE.Group();
-  gripper.add(leftJaw, rightJaw);
-
-  addBox(leftJaw, [0.42, 0.09, 0.15], [0.58, 0, 0.13], materials.red);
-  addBox(leftJaw, [0.12, 0.09, 0.38], [0.76, 0, -0.01], materials.red);
-  addBox(leftJaw, [0.18, 0.11, 0.1], [0.82, 0, -0.22], materials.rubber);
-  addBox(leftJaw, [0.18, 0.11, 0.1], [0.55, 0, -0.22], materials.rubber);
-  addCylinder(leftJaw, 0.045, 0.045, 0.16, [0.46, 0, 0.12], materials.brushed, 12).rotation.x = Math.PI / 2;
-
-  addBox(rightJaw, [0.42, 0.09, 0.15], [0.58, 0, -0.17], materials.red);
-  addBox(rightJaw, [0.12, 0.09, 0.38], [0.76, 0, -0.03], materials.red);
-  addBox(rightJaw, [0.18, 0.11, 0.1], [0.82, 0, 0.18], materials.rubber);
-  addBox(rightJaw, [0.18, 0.11, 0.1], [0.55, 0, 0.18], materials.rubber);
-  addCylinder(rightJaw, 0.045, 0.045, 0.16, [0.46, 0, -0.16], materials.brushed, 12).rotation.x = Math.PI / 2;
-
-  return { gripper, leftJaw, rightJaw };
-}
-
-function createRobot(position, rotationY = 0, accent = materials.teal, options = {}) {
-  const robotId = options.id || "R-01";
-  const robot = new THREE.Group();
-  robot.position.set(...position);
-  robot.rotation.y = rotationY;
-  scene.add(robot);
-
-  addCylinder(robot, 0.72, 0.88, 0.32, [0, 0.16, 0], materials.darkSteel);
-  addCylinder(robot, 0.54, 0.62, 0.3, [0, 0.47, 0], materials.brushed);
-  const baseRing = addTorus(robot, 0.73, 0.025, [0, 0.35, 0], materials.brushed, 12, 44);
-  baseRing.rotation.x = Math.PI / 2;
-  for (let i = 0; i < 10; i += 1) {
-    const angle = (i / 10) * Math.PI * 2;
-    const bolt = addCylinder(robot, 0.035, 0.035, 0.045, [Math.cos(angle) * 0.66, 0.39, Math.sin(angle) * 0.66], materials.darkSteel, 10);
-    bolt.rotation.x = Math.PI / 2;
-  }
-
-  const waistPivot = new THREE.Group();
-  waistPivot.position.y = 0.62;
-  robot.add(waistPivot);
-
-  const torso = addCylinder(waistPivot, 0.42, 0.55, 0.75, [0, 0.38, 0], materials.yellow);
-  addBox(waistPivot, [0.55, 0.18, 0.65], [0, 0.8, 0], materials.darkSteel);
-  const nameplateMaterial = new THREE.MeshStandardMaterial({
-    map: makeLabelTexture(robotId, "#f6c453", "#151515"),
-    roughness: 0.42,
-    metalness: 0.05,
-  });
-  const nameplate = shadow(new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.18), nameplateMaterial));
-  nameplate.position.set(0, 0.74, 0.36);
-  waistPivot.add(nameplate);
-  addSphere(waistPivot, 0.08, [0.22, 0.93, 0.34], materials.glowGreen, 12);
-  addSphere(waistPivot, 0.08, [-0.02, 0.93, 0.34], materials.glowRed, 12);
-  const stageLight = addSphere(waistPivot, 0.09, [-0.25, 0.93, 0.34], materials.glowBlue, 12);
-  addBox(waistPivot, [0.46, 0.08, 0.08], [0, 0.18, 0.48], materials.warningBlack);
-  addBox(waistPivot, [0.46, 0.08, 0.08], [0, 0.34, 0.48], materials.warningBlack);
-
-  const shoulderPivot = new THREE.Group();
-  shoulderPivot.position.set(0, 0.85, 0);
-  waistPivot.add(shoulderPivot);
-  addSphere(shoulderPivot, 0.31, [0.04, 0, 0], materials.brushed, 18);
-  const shoulderCap = addCylinder(shoulderPivot, 0.32, 0.32, 0.18, [0.04, 0, 0.33], materials.darkSteel, 24);
-  shoulderCap.rotation.x = Math.PI / 2;
-
-  const upperArm = new THREE.Group();
-  upperArm.position.set(0.54, 0, 0);
-  shoulderPivot.add(upperArm);
-  addBox(upperArm, [1.46, 0.32, 0.38], [0.73, 0, 0], accent);
-  addCylinder(upperArm, 0.26, 0.26, 0.48, [0, 0, 0], materials.brushed);
-  addPipe(upperArm, [0.08, 0.28, -0.24], [1.28, 0.2, -0.24], 0.035, materials.brushed);
-  addPipe(upperArm, [0.08, -0.28, 0.24], [1.28, -0.2, 0.24], 0.035, materials.brushed);
-  addLocalCable(upperArm, [
-    [0.0, 0.28, -0.28],
-    [0.42, 0.43, -0.36],
-    [0.96, 0.38, -0.32],
-    [1.35, 0.18, -0.28],
-  ], 0.026);
-  addBox(upperArm, [0.9, 0.05, 0.06], [0.72, 0.23, 0.25], materials.warningBlack);
-
-  const elbowPivot = new THREE.Group();
-  elbowPivot.position.set(1.5, 0, 0);
-  upperArm.add(elbowPivot);
-  addCylinder(elbowPivot, 0.24, 0.24, 0.5, [0, 0, 0], materials.brushed);
-  addSphere(elbowPivot, 0.27, [0, 0, 0], materials.darkSteel, 18);
-  const elbowCap = addCylinder(elbowPivot, 0.28, 0.28, 0.16, [0, 0, -0.32], materials.brushed, 24);
-  elbowCap.rotation.x = Math.PI / 2;
-
-  const forearm = new THREE.Group();
-  elbowPivot.add(forearm);
-  addBox(forearm, [1.24, 0.27, 0.31], [0.62, 0, 0], materials.yellow);
-  addBox(forearm, [0.5, 0.32, 0.36], [0.98, 0, 0], materials.darkSteel);
-  addPipe(forearm, [0.1, 0.22, -0.2], [1.13, 0.2, -0.2], 0.028, materials.brushed);
-  addPipe(forearm, [0.1, -0.22, 0.2], [1.13, -0.2, 0.2], 0.028, materials.brushed);
-  addLocalCable(forearm, [
-    [0.0, 0.25, 0.24],
-    [0.36, 0.36, 0.3],
-    [0.86, 0.3, 0.28],
-    [1.24, 0.12, 0.22],
-  ], 0.023);
-
-  const wristPivot = new THREE.Group();
-  wristPivot.position.set(1.28, 0, 0);
-  forearm.add(wristPivot);
-  addCylinder(wristPivot, 0.18, 0.18, 0.38, [0, 0, 0], materials.brushed);
-  addSphere(wristPivot, 0.19, [0.02, 0, 0], materials.darkSteel, 16);
-  const wristLight = addSphere(wristPivot, 0.055, [0.34, 0.22, 0.22], materials.glowBlue, 10);
-  const gripperRig = createParallelGripper(wristPivot);
-
-  const carriedObject = new THREE.Group();
-  carriedObject.visible = false;
-  wristPivot.add(carriedObject);
-  addBox(carriedObject, [0.42, 0.2, 0.3], [0.66, 0, -0.02], materials.battery);
-  addBox(carriedObject, [0.1, 0.24, 0.34], [0.66, 0, -0.02], materials.darkSteel);
-  addBox(carriedObject, [0.32, 0.045, 0.04], [0.66, 0.12, 0.15], materials.glowGreen);
-
-  return {
-    robot,
-    waistPivot,
-    torso,
-    shoulderPivot,
-    upperArm,
-    elbowPivot,
-    forearm,
-    wristPivot,
-    clawLeft: gripperRig.leftJaw,
-    clawRight: gripperRig.rightJaw,
-    stageLight,
-    wristLight,
-    nameplate,
-    carriedObject,
-  };
-}
-
-const primaryRobot = createRobot([-4.1, 0, -3.35], 0.18, materials.teal, { id: "R-01" });
-const secondaryRobot = createRobot([5.05, 0, -4.55], -0.34, materials.blue, { id: "R-02" });
+const primaryRobot = createRobot(scene, [-4.1, 0, -3.35], 0.18, materials.teal, { id: "R-01" });
+const secondaryRobot = createRobot(scene, [5.05, 0, -4.55], -0.34, materials.blue, { id: "R-02" });
 const robotPickupPosition = new THREE.Vector3(-1.82, 1.18, -1.1);
 const robotDropPosition = new THREE.Vector3(-7.26, 1.24, -3.48);
 createFloorLabel(scene, "BELT PICK", [robotPickupPosition.x, 0.071, -1.35], [1.25, 0.32], 0, "#2f6984");
-const robotPickupPart = createProductionItem("battery", -1);
+const robotPickupPart = createProductionItem(scene, "battery", -1);
 const robotPickupEntryX = -7.2;
 
 const dropMarker = new THREE.Group();
@@ -1850,8 +562,9 @@ robotPlacedPart.visible = false;
 const productionItems = [];
 const productionKinds = ["crate", "battery", "chassis", "finished", "reject", "battery", "finished", "chassis"];
 for (let i = 0; i < productionKinds.length; i += 1) {
-  const item = createProductionItem(productionKinds[i], i);
+  const item = createProductionItem(scene, productionKinds[i], i);
   item.position.set(-7.4 + i * 2.05, 1.15, 0.2);
+  tuneAnimatedObjectForPerformance(item);
   productionItems.push(item);
 }
 
@@ -1888,7 +601,8 @@ addSphere(pressMachine, 0.1, [-0.22, 2.9, 0.62], materials.glowBlue, 16);
 addSphere(pressMachine, 0.1, [0.08, 2.9, 0.62], materials.glowRed, 16);
 
 const scanner = new THREE.Group();
-scanner.position.set(-4.55, 0, -3.35);
+scanner.position.set(-4.55, 0, 0.2);
+scanner.rotation.y = Math.PI / 2;
 scene.add(scanner);
 addBox(scanner, [0.24, 2.5, 0.24], [-0.7, 1.55, 0], materials.darkSteel);
 addBox(scanner, [0.24, 2.5, 0.24], [0.7, 1.55, 0], materials.darkSteel);
@@ -1896,7 +610,6 @@ addBox(scanner, [1.7, 0.24, 0.38], [0, 2.85, 0], materials.brushed);
 const scannerBeamMaterial = materials.glowBlue.clone();
 const scannerBeam = addBox(scanner, [1.45, 1.35, 0.02], [0, 1.7, 0.35], scannerBeamMaterial);
 scannerBeam.material.transparent = true;
-scannerBeam.material.depthWrite = false;
 scannerBeam.material.opacity = 0.18;
 const scannerStatus = addSphere(scanner, 0.1, [0.5, 2.98, 0.25], materials.glowGreen, 16);
 
@@ -1922,7 +635,6 @@ const droneStatusLight = addSphere(drone, 0.1, [-0.42, 0.01, 0], materials.glowG
 addBox(drone, [0.22, 0.08, 0.18], [0.05, -0.18, 0.32], materials.brushed);
 const droneBeamMaterial = materials.glowBlue.clone();
 droneBeamMaterial.transparent = true;
-droneBeamMaterial.depthWrite = false;
 droneBeamMaterial.opacity = 0.16;
 const droneBeam = addCylinder(drone, 0.04, 0.28, 1.5, [0, -0.84, 0], droneBeamMaterial, 24);
 const droneScanRing = addTorus(drone, 0.38, 0.012, [0, -1.95, 0], droneBeamMaterial, 10, 44);
@@ -1994,9 +706,15 @@ dronePickupSample.scale.setScalar(0.72);
 const droneReturnSample = createHandledPart(scene, droneReturnPosition.toArray(), materials.productShell);
 droneReturnSample.scale.setScalar(0.72);
 droneReturnSample.visible = false;
+tuneAnimatedObjectForPerformance(drone);
+tuneAnimatedObjectForPerformance(dronePickupSample);
+tuneAnimatedObjectForPerformance(droneReturnSample);
+tuneAnimatedObjectForPerformance(robotPickupPart);
+tuneAnimatedObjectForPerformance(robotPlacedPart);
 
 const springCable = createMassSpringCable(scene, [-2.85, 3.1, -5.05]);
 createFloorLabel(scene, "SPRING SIM", [-2.85, 0.073, -6.22], [1.55, 0.34], 0, "#f6c453");
+const walkAvatar = createWalkAvatar(scene);
 
 for (let x = -8.5; x <= 8.5; x += 2.4) {
   addBox(factory, [0.09, 2.2, 0.09], [x, 1.1, 4.1], materials.darkSteel);
@@ -2004,13 +722,13 @@ for (let x = -8.5; x <= 8.5; x += 2.4) {
 addBox(factory, [18, 0.11, 0.11], [0, 2.18, 4.1], materials.brushed);
 addBox(factory, [18, 0.11, 0.11], [0, 1.38, 4.1], materials.brushed);
 
-addCable([
+addCable(scene, [
   [-7.2, 5.55, -4.8],
   [-5.2, 4.85, -4.0],
   [-3.2, 4.95, -4.6],
   [-1.2, 4.75, -4.0],
 ]);
-addCable([
+addCable(scene, [
   [1.4, 5.5, -4.8],
   [2.8, 4.8, -4.2],
   [4.6, 5.0, -4.7],
@@ -2030,9 +748,108 @@ const modeLabel = document.querySelector("#mode-label");
 const roomLabel = document.querySelector("#room-label");
 const speedLabel = document.querySelector("#speed-label");
 const roomButtons = document.querySelectorAll(".room-button");
-const mapRooms = document.querySelectorAll(".map-room");
+const minimapPlayer = document.querySelector("#minimap-player");
 const toggleWalk = document.querySelector("#toggle-walk");
+const walkCameraMode = document.querySelector("#walk-camera-mode");
 const walkHelp = document.querySelector("#walk-help");
+const walkForward = new THREE.Vector3();
+const walkRight = new THREE.Vector3();
+const walkMovement = new THREE.Vector3();
+const walkCandidatePosition = new THREE.Vector3();
+const walkStartPosition = new THREE.Vector3();
+const walkTestPosition = new THREE.Vector3();
+const thirdPersonCameraPosition = new THREE.Vector3();
+const thirdPersonCameraTarget = new THREE.Vector3();
+const springCableWorldPosition = new THREE.Vector3();
+const springCableKickDirection = new THREE.Vector3();
+let walkAvatarHasPosition = false;
+let walkAvatarYaw = state.walkYaw;
+let elevatorStopIndex = 0;
+
+const elevatorStops = [
+  {
+    label: "Annex lift",
+    roomKey: "assembly",
+    position: new THREE.Vector3(16.08, 0, 0.14),
+    yaw: -Math.PI / 2,
+  },
+  {
+    label: "Lower storage",
+    roomKey: "storage",
+    position: new THREE.Vector3(-7.55, 0, 3.65),
+    yaw: Math.PI / 2,
+  },
+  {
+    label: "Upper service room",
+    roomKey: "control",
+    position: new THREE.Vector3(8.55, 0, 5.25),
+    yaw: Math.PI / 2,
+  },
+];
+
+const walkCollisionBlockers = [
+  createWalkBlocker(0, 0.2, 8.5, 2.05),
+  createWalkBlocker(-4.1, -3.35, 1.35, 1.25),
+  createWalkBlocker(5.05, -4.55, 1.45, 1.15),
+  createWalkBlocker(1.35, -4.15, 1.15, 0.85),
+  createWalkBlocker(-7.26, -3.48, 0.82, 0.58),
+  createWalkBlocker(5.95, -1.45, 0.68, 0.55),
+  createWalkBlocker(-4.9, 1.72, 0.68, 0.55),
+  createWalkBlocker(6.7, 2.7, 1.18, 0.82),
+  createWalkBlocker(6.35, 3.72, 0.5, 0.5),
+  createWalkBlocker(-2.85, -5.05, 1.05, 0.75),
+  createWalkBlocker(-6.35, 4.9, 0.12, 2.7),
+  createWalkBlocker(-9.45, 2.18, 0.92, 0.12),
+  createWalkBlocker(-6.5, 2.18, 0.22, 0.12),
+  createWalkBlocker(7.25, 1.45, 2.65, 0.12),
+  createWalkBlocker(4.65, 4.82, 0.12, 1.48),
+  createWalkBlocker(9.85, 3.7, 0.12, 2.3),
+  createWalkBlocker(-8.8, 4.8, 1.05, 0.72),
+  createWalkBlocker(-7.2, 4.8, 1.05, 0.72),
+  createWalkBlocker(13.0, -5.75, 1.05, 0.72),
+  createWalkBlocker(-13.25, -5.35, 0.9, 0.72),
+  createWalkBlocker(-12.85, -6.8, 0.9, 0.72),
+  createWalkBlocker(5.15, 4.7, 0.9, 0.72),
+  createWalkBlocker(-10.4, 6.35, 0.9, 0.72),
+  createWalkBlocker(-8.6, 6.55, 0.9, 0.72),
+  createWalkBlocker(-7.25, 5.35, 0.9, 0.72),
+  createWalkBlocker(7.25, 4.05, 0.85, 0.55),
+  createWalkBlocker(-9.4, -0.7, 0.85, 0.55),
+  createWalkBlocker(10.55, -7.05, 0.65, 0.45),
+  createWalkBlocker(-10.78, 0.7, 0.65, 0.45),
+  createWalkBlocker(-10.85, 7.82, 0.8, 0.55),
+  createWalkBlocker(10.85, 7.82, 0.8, 0.55),
+  createWalkBlocker(14.9, -4.6, 0.14, 3.6),
+  createWalkBlocker(14.9, 2.78, 0.14, 1.53),
+  createWalkBlocker(17.24, 0.14, 0.12, 0.68),
+  createWalkBlocker(-6.52, 3.65, 0.12, 0.72),
+  createWalkBlocker(9.72, 5.25, 0.12, 0.72),
+  createWalkBlocker(15.85, 4.42, 0.9, 0.12),
+  createWalkBlocker(17.55, 7.08, 2.6, 0.12),
+  createWalkBlocker(17.32, -2.93, 0.12, 1.93),
+  createWalkBlocker(17.32, -5.72, 0.12, 0.86),
+  createWalkBlocker(17.32, 2.83, 0.12, 1.53),
+  createWalkBlocker(18.66, -6.76, 1.33, 0.12),
+  createWalkBlocker(20.0, 0.25, 0.12, 1.48),
+  createWalkBlocker(20.0, 2.79, 0.12, 1.06),
+  createWalkBlocker(20.0, 8.74, 0.12, 1.1),
+  createWalkBlocker(25.15, 1.72, 5.1, 0.12),
+  createWalkBlocker(25.15, 9.84, 5.1, 0.12),
+  createWalkBlocker(30.25, 5.78, 0.12, 4.05),
+  createWalkBlocker(20.0, -7.6, 0.12, 0.9),
+  createWalkBlocker(20.0, -2.1, 0.12, 0.9),
+  createWalkBlocker(25.15, -8.48, 5.1, 0.12),
+  createWalkBlocker(25.15, -1.22, 5.1, 0.12),
+  createWalkBlocker(30.25, -4.85, 0.12, 3.62),
+  createWalkBlocker(24.8, 5.55, 1.45, 1.0),
+  createWalkBlocker(22.15, 7.0, 1.15, 0.7),
+  createWalkBlocker(27.62, 7.2, 1.25, 0.65),
+  createWalkBlocker(28.35, 3.25, 1.05, 0.72),
+  createWalkBlocker(22.3, 3.25, 0.85, 0.55),
+  createWalkBlocker(29.75, 8.72, 0.65, 0.45),
+  createWalkBlocker(24.95, -4.85, 1.55, 1.05),
+  createWalkBlocker(28.3, -7.2, 0.8, 0.5),
+];
 
 function setToggleState(button, isActive, activeText, inactiveText) {
   button.textContent = isActive ? activeText : inactiveText;
@@ -2055,37 +872,310 @@ function activateRoom(roomKey) {
   }
 
   state.roomKey = roomKey;
-  state.activeDoorKey = roomKey;
-  state.doorTimer = 2.4;
   roomLabel.textContent = view.label;
   modeLabel.textContent = state.running ? `Moving to ${view.label}` : `Paused in ${view.label}`;
   roomButtons.forEach((button) => {
     button.classList.toggle("active", button.dataset.room === roomKey);
   });
-  mapRooms.forEach((button) => {
-    button.classList.toggle("active", button.dataset.room === roomKey);
-  });
   moveCameraTo(view);
 }
 
+function updateWalkDirectionVectors() {
+  walkForward.set(-Math.sin(state.walkYaw), 0, -Math.cos(state.walkYaw));
+  walkRight.set(Math.cos(state.walkYaw), 0, -Math.sin(state.walkYaw));
+}
+
+function placeWalkAvatar(position, yaw = state.walkYaw) {
+  walkAvatar.position.set(position.x, 0, position.z);
+  findWalkablePosition(walkAvatar.position);
+  walkAvatarYaw = yaw;
+  walkAvatar.rotation.y = walkAvatarYaw;
+  walkAvatar.visible = true;
+  walkAvatarHasPosition = true;
+}
+
+function showParkedWalkAvatar() {
+  walkAvatar.visible = walkAvatarHasPosition;
+  if (!walkAvatarHasPosition) return;
+
+  walkAvatar.position.y = 0;
+  walkAvatar.rotation.y = walkAvatarYaw;
+  animateWalkAvatar(walkAvatar, state.walkAnimTime, false);
+}
+
+function setFirstPersonCameraBehindAvatar() {
+  walkStartPosition.set(
+    walkAvatar.position.x - walkForward.x * 2.4,
+    0,
+    walkAvatar.position.z - walkForward.z * 2.4,
+  );
+  findWalkablePosition(walkStartPosition);
+  setFirstPersonCameraFromPosition(walkStartPosition);
+}
+
+function parkWalkAvatarForExit() {
+  const exitedFromFirstPerson = state.walkCameraMode === WALK_CAMERA_MODES.first;
+
+  if (state.walkCameraMode === WALK_CAMERA_MODES.third && walkAvatarHasPosition) {
+    walkAvatarYaw = state.walkYaw;
+  } else if (!walkAvatarHasPosition) {
+    placeWalkAvatar(camera.position, state.walkYaw);
+  }
+
+  showParkedWalkAvatar();
+  if (exitedFromFirstPerson && walkAvatarHasPosition) {
+    state.walkYaw = walkAvatarYaw;
+    updateWalkDirectionVectors();
+    setThirdPersonCameraFromAvatar(true);
+  }
+}
+
+function createWalkBlocker(centerX, centerZ, halfX, halfZ) {
+  return {
+    minX: centerX - halfX,
+    maxX: centerX + halfX,
+    minZ: centerZ - halfZ,
+    maxZ: centerZ + halfZ,
+  };
+}
+
+function clampWalkPosition(position) {
+  position.x = THREE.MathUtils.clamp(
+    position.x,
+    walkBounds.minX + WALK_COLLISION_RADIUS,
+    walkBounds.maxX - WALK_COLLISION_RADIUS,
+  );
+  position.z = THREE.MathUtils.clamp(
+    position.z,
+    walkBounds.minZ + WALK_COLLISION_RADIUS,
+    walkBounds.maxZ - WALK_COLLISION_RADIUS,
+  );
+  return position;
+}
+
+function isWalkBlocked(position) {
+  return walkCollisionBlockers.some((blocker) => isPositionInsideWalkBlocker(position, blocker)) ||
+    slidingDoors.some((door) => isClosedDoorBlockingPosition(door, position));
+}
+
+function isPositionInsideWalkBlocker(position, blocker) {
+  return (
+    position.x >= blocker.minX - WALK_COLLISION_RADIUS &&
+    position.x <= blocker.maxX + WALK_COLLISION_RADIUS &&
+    position.z >= blocker.minZ - WALK_COLLISION_RADIUS &&
+    position.z <= blocker.maxZ + WALK_COLLISION_RADIUS
+  );
+}
+
+function isDoorOpenEnough(door) {
+  const openAmount = Math.abs(door.left.position.x - door.closedLeftX);
+  return openAmount >= Math.min(door.openOffset * 0.82, WALK_COLLISION_RADIUS + 0.42);
+}
+
+function isClosedDoorBlockingPosition(door, position) {
+  if (!door.triggerPosition || isDoorOpenEnough(door)) return false;
+
+  const rotated = Math.abs(Math.sin(door.rotationY)) > 0.5;
+  const halfLongSide = door.width / 2 + 0.14;
+  const halfShortSide = 0.16;
+  const halfX = rotated ? halfShortSide : halfLongSide;
+  const halfZ = rotated ? halfLongSide : halfShortSide;
+
+  return (
+    position.x >= door.triggerPosition.x - halfX - WALK_COLLISION_RADIUS &&
+    position.x <= door.triggerPosition.x + halfX + WALK_COLLISION_RADIUS &&
+    position.z >= door.triggerPosition.z - halfZ - WALK_COLLISION_RADIUS &&
+    position.z <= door.triggerPosition.z + halfZ + WALK_COLLISION_RADIUS
+  );
+}
+
+function findWalkablePosition(position) {
+  clampWalkPosition(position);
+  if (!isWalkBlocked(position)) return position;
+
+  const originX = position.x;
+  const originZ = position.z;
+  for (let radius = 0.45; radius <= 6.3; radius += 0.45) {
+    const steps = Math.max(10, Math.ceil(radius * 12));
+    for (let step = 0; step < steps; step += 1) {
+      const angle = (step / steps) * Math.PI * 2;
+      walkTestPosition.set(
+        originX + Math.cos(angle) * radius,
+        position.y,
+        originZ + Math.sin(angle) * radius,
+      );
+      clampWalkPosition(walkTestPosition);
+      if (!isWalkBlocked(walkTestPosition)) {
+        position.copy(walkTestPosition);
+        return position;
+      }
+    }
+  }
+
+  walkTestPosition.set(camera.position.x, position.y, camera.position.z);
+  clampWalkPosition(walkTestPosition);
+  if (!isWalkBlocked(walkTestPosition)) {
+    position.copy(walkTestPosition);
+  }
+
+  return position;
+}
+
+function moveWalkSubject(position, movement) {
+  const startX = position.x;
+  const startZ = position.z;
+
+  walkCandidatePosition.copy(position).add(movement);
+  clampWalkPosition(walkCandidatePosition);
+  if (!isWalkBlocked(walkCandidatePosition)) {
+    position.x = walkCandidatePosition.x;
+    position.z = walkCandidatePosition.z;
+    return Math.abs(position.x - startX) > 0.0001 || Math.abs(position.z - startZ) > 0.0001;
+  }
+
+  walkCandidatePosition.set(position.x + movement.x, position.y, position.z);
+  clampWalkPosition(walkCandidatePosition);
+  if (!isWalkBlocked(walkCandidatePosition)) {
+    position.x = walkCandidatePosition.x;
+  }
+
+  walkCandidatePosition.set(position.x, position.y, position.z + movement.z);
+  clampWalkPosition(walkCandidatePosition);
+  if (!isWalkBlocked(walkCandidatePosition)) {
+    position.z = walkCandidatePosition.z;
+  }
+
+  return Math.abs(position.x - startX) > 0.0001 || Math.abs(position.z - startZ) > 0.0001;
+}
+
+function getWalkStartPosition() {
+  walkStartPosition.set(controls.target.x, 0, controls.target.z);
+  if (!Number.isFinite(walkStartPosition.x) || !Number.isFinite(walkStartPosition.z)) {
+    walkStartPosition.set(camera.position.x, 0, camera.position.z);
+  }
+  return findWalkablePosition(walkStartPosition);
+}
+
+function setFirstPersonCameraFromPosition(position) {
+  camera.position.set(position.x, WALK_EYE_HEIGHT, position.z);
+  controls.target.set(
+    position.x + walkForward.x * 4,
+    1.55,
+    position.z + walkForward.z * 4,
+  );
+}
+
+function setThirdPersonCameraFromAvatar(snap = false, delta = 1 / 60) {
+  thirdPersonCameraPosition.set(
+    walkAvatar.position.x - walkForward.x * 4.2,
+    2.55,
+    walkAvatar.position.z - walkForward.z * 4.2,
+  );
+  thirdPersonCameraTarget.set(
+    walkAvatar.position.x + walkForward.x * 1.2,
+    1.28,
+    walkAvatar.position.z + walkForward.z * 1.2,
+  );
+
+  if (snap) {
+    camera.position.copy(thirdPersonCameraPosition);
+    controls.target.copy(thirdPersonCameraTarget);
+    return;
+  }
+
+  const blend = 1 - Math.pow(0.004, delta);
+  camera.position.lerp(thirdPersonCameraPosition, blend);
+  controls.target.lerp(thirdPersonCameraTarget, blend);
+}
+
+function syncWalkCameraModeButton() {
+  const isThirdPerson = state.walkCameraMode === WALK_CAMERA_MODES.third;
+  walkCameraMode.textContent = isThirdPerson ? "Walk 3rd" : "Walk 1st";
+  walkCameraMode.classList.toggle("active", isThirdPerson);
+}
+
+function setWalkCameraMode(mode) {
+  const wasThirdPerson = state.walkCameraMode === WALK_CAMERA_MODES.third;
+  if (wasThirdPerson && walkAvatarHasPosition) {
+    walkAvatarYaw = state.walkYaw;
+  }
+
+  state.walkCameraMode = mode;
+  syncWalkCameraModeButton();
+  if (state.walkCameraMode === WALK_CAMERA_MODES.third && walkAvatarHasPosition) {
+    state.walkYaw = walkAvatarYaw;
+  }
+  updateWalkDirectionVectors();
+
+  if (!state.walkMode) {
+    showParkedWalkAvatar();
+    return;
+  }
+
+  if (state.walkCameraMode === WALK_CAMERA_MODES.third) {
+    if (!walkAvatarHasPosition) {
+      placeWalkAvatar(camera.position, state.walkYaw);
+    } else {
+      walkAvatar.rotation.y = walkAvatarYaw;
+      walkAvatar.visible = true;
+    }
+    walkAvatar.visible = true;
+    setThirdPersonCameraFromAvatar(true);
+    modeLabel.textContent = "Third-person walk";
+  } else {
+    if (walkAvatarHasPosition) {
+      state.walkYaw = walkAvatarYaw;
+      updateWalkDirectionVectors();
+      setFirstPersonCameraBehindAvatar();
+    }
+    showParkedWalkAvatar();
+    modeLabel.textContent = "First-person walk";
+  }
+}
+
 function setWalkMode(enabled) {
+  const orbitWalkYaw = Math.atan2(camera.position.x - controls.target.x, camera.position.z - controls.target.z);
+  const leavingWalkMode = state.walkMode && !enabled;
+  if (leavingWalkMode) {
+    parkWalkAvatarForExit();
+  }
+
   state.walkMode = enabled;
   state.cameraTransition = null;
   controls.enabled = !enabled;
   toggleWalk.classList.toggle("active", enabled);
   toggleWalk.textContent = enabled ? "Exit Walk" : "Walk Mode";
   walkHelp.classList.toggle("visible", enabled);
+  syncWalkCameraModeButton();
 
   if (enabled) {
-    state.walkYaw = Math.atan2(camera.position.x - controls.target.x, camera.position.z - controls.target.z);
-    camera.position.y = 1.65;
-    controls.target.set(
-      camera.position.x - Math.sin(state.walkYaw) * 4,
-      1.55,
-      camera.position.z - Math.cos(state.walkYaw) * 4,
-    );
-    modeLabel.textContent = "Walk mode";
+    if (state.walkCameraMode === WALK_CAMERA_MODES.third) {
+      if (walkAvatarHasPosition) {
+        state.walkYaw = walkAvatarYaw;
+        updateWalkDirectionVectors();
+      } else {
+        state.walkYaw = orbitWalkYaw;
+        updateWalkDirectionVectors();
+        placeWalkAvatar(getWalkStartPosition(), state.walkYaw);
+      }
+      walkAvatar.visible = true;
+      setThirdPersonCameraFromAvatar(true);
+      modeLabel.textContent = "Third-person walk";
+    } else {
+      if (walkAvatarHasPosition) {
+        state.walkYaw = walkAvatarYaw;
+        updateWalkDirectionVectors();
+        setFirstPersonCameraBehindAvatar();
+      } else {
+        state.walkYaw = orbitWalkYaw;
+        updateWalkDirectionVectors();
+        setFirstPersonCameraFromPosition(getWalkStartPosition());
+      }
+      showParkedWalkAvatar();
+      modeLabel.textContent = "First-person walk";
+    }
   } else {
+    showParkedWalkAvatar();
     modeLabel.textContent = state.running ? "Automatic cycle" : `Paused in ${roomViews[state.roomKey].label}`;
   }
 }
@@ -2162,14 +1252,169 @@ roomButtons.forEach((button) => {
   button.addEventListener("click", () => activateRoom(button.dataset.room));
 });
 
-mapRooms.forEach((button) => {
-  button.addEventListener("click", () => activateRoom(button.dataset.room));
-});
-
 toggleWalk.addEventListener("click", () => setWalkMode(!state.walkMode));
+walkCameraMode.addEventListener("click", () => {
+  const nextMode = state.walkCameraMode === WALK_CAMERA_MODES.third
+    ? WALK_CAMERA_MODES.first
+    : WALK_CAMERA_MODES.third;
+  setWalkCameraMode(nextMode);
+});
+syncWalkCameraModeButton();
+
+function getWalkSubjectPosition() {
+  return state.walkCameraMode === WALK_CAMERA_MODES.third ? walkAvatar.position : camera.position;
+}
+
+function getNearestElevatorStop(subjectPosition = getWalkSubjectPosition()) {
+  let nearestStop = null;
+  let nearestDistance = Infinity;
+
+  elevatorStops.forEach((stop) => {
+    const distance = Math.hypot(subjectPosition.x - stop.position.x, subjectPosition.z - stop.position.z);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearestStop = stop;
+    }
+  });
+
+  return { stop: nearestStop, distance: nearestDistance };
+}
+
+function syncElevatorRoomUi(stop) {
+  state.roomKey = stop.roomKey;
+  roomLabel.textContent = stop.label;
+  roomButtons.forEach((button) => {
+    button.classList.toggle("active", button.dataset.room === stop.roomKey);
+  });
+}
+
+function moveWalkSubjectToElevatorStop(stop) {
+  state.walkYaw = stop.yaw;
+  updateWalkDirectionVectors();
+
+  if (state.walkCameraMode === WALK_CAMERA_MODES.third) {
+    placeWalkAvatar(stop.position, stop.yaw);
+    setThirdPersonCameraFromAvatar(true);
+  } else {
+    setFirstPersonCameraFromPosition(stop.position);
+    if (walkAvatarHasPosition) {
+      walkAvatarYaw = stop.yaw;
+      showParkedWalkAvatar();
+    }
+  }
+
+  syncElevatorRoomUi(stop);
+  modeLabel.textContent = `Elevator: ${stop.label}`;
+}
+
+function useNearestElevator() {
+  const { stop: nearestStop, distance: nearestDistance } = getNearestElevatorStop();
+
+  if (!nearestStop || nearestDistance > 1.75) return false;
+
+  const currentStopIndex = elevatorStops.indexOf(nearestStop);
+  elevatorStopIndex = (currentStopIndex + 1) % elevatorStops.length;
+  moveWalkSubjectToElevatorStop(elevatorStops[elevatorStopIndex]);
+  return true;
+}
+
+function getMinimapSubjectPosition() {
+  if (state.walkMode) return getWalkSubjectPosition();
+  if (walkAvatarHasPosition) return walkAvatar.position;
+  return roomViews[state.roomKey]?.target ?? controls.target;
+}
+
+function getMinimapYaw() {
+  if (state.walkMode || walkAvatarHasPosition) return state.walkMode ? state.walkYaw : walkAvatarYaw;
+  return Math.atan2(camera.position.x - controls.target.x, camera.position.z - controls.target.z);
+}
+
+function updateMinimap() {
+  if (!minimapPlayer) return;
+
+  const subject = getMinimapSubjectPosition();
+  const xPercent = THREE.MathUtils.clamp(
+    ((subject.x - walkBounds.minX) / (walkBounds.maxX - walkBounds.minX)) * 100,
+    7,
+    93,
+  );
+  const yPercent = THREE.MathUtils.clamp(
+    ((walkBounds.maxZ - subject.z) / (walkBounds.maxZ - walkBounds.minZ)) * 100,
+    7,
+    93,
+  );
+  const rotation = THREE.MathUtils.radToDeg(getMinimapYaw()) + 180;
+
+  minimapPlayer.style.setProperty("--player-x", `${xPercent.toFixed(1)}%`);
+  minimapPlayer.style.setProperty("--player-y", `${yPercent.toFixed(1)}%`);
+  minimapPlayer.style.setProperty("--player-rot", `${rotation.toFixed(1)}deg`);
+}
+
+function getDoorDistance(door, subjectPosition) {
+  return Math.hypot(
+    subjectPosition.x - door.triggerPosition.x,
+    subjectPosition.z - door.triggerPosition.z,
+  );
+}
+
+function getNearestDoor(subjectPosition = getWalkSubjectPosition()) {
+  let nearestDoor = null;
+  let nearestDistance = Infinity;
+
+  slidingDoors.forEach((door) => {
+    if (!door.triggerPosition) return;
+    const distance = getDoorDistance(door, subjectPosition);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearestDoor = door;
+    }
+  });
+
+  return { door: nearestDoor, distance: nearestDistance };
+}
+
+function openNearestDoor() {
+  const { door: nearestDoor, distance: nearestDistance } = getNearestDoor();
+
+  if (!nearestDoor || nearestDistance > 2.35) {
+    return false;
+  }
+
+  state.activeDoorKey = nearestDoor.roomKey;
+  state.doorTimer = 2.4;
+  modeLabel.textContent = `Opening ${roomViews[nearestDoor.roomKey]?.label ?? "door"}`;
+  return true;
+}
+
+function getSpringCableDistance(subjectPosition = getWalkSubjectPosition()) {
+  springCable.getWorldPosition(springCableWorldPosition);
+  return Math.hypot(
+    subjectPosition.x - springCableWorldPosition.x,
+    subjectPosition.z - springCableWorldPosition.z,
+  );
+}
+
+function kickNearestSpringCable() {
+  const subjectPosition = getWalkSubjectPosition();
+  const distance = getSpringCableDistance(subjectPosition);
+  if (distance > 2.25) return false;
+
+  springCableKickDirection.subVectors(springCableWorldPosition, subjectPosition);
+  kickMassSpringCable(springCable, springCableKickDirection, 1.05);
+  modeLabel.textContent = "Cable oscillating: Hooke + gravity + damping";
+  return true;
+}
 
 window.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
+  if (key === "f" && state.walkMode) {
+    if (!useNearestElevator() && !openNearestDoor() && !kickNearestSpringCable()) {
+      modeLabel.textContent = "No interaction nearby";
+    }
+    event.preventDefault();
+    return;
+  }
+
   if (["w", "a", "s", "d", "q", "e", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
     pressedKeys.add(key);
     if (state.walkMode) {
@@ -2333,7 +1578,16 @@ function updateAgv(time) {
   const cargoOnCart = !loadTransfer && !dropTransfer;
 
   agv.userData.cargo.visible = cargoOnCart;
-  agv.userData.cargo.position.y = 0.7 + Math.sin(time * 5) * 0.012;
+  agv.userData.cargo.position.y = 1.16 + Math.sin(time * 5) * 0.012;
+  if (agv.userData.body) {
+    agv.userData.body.position.y = 0.02 + Math.sin(time * 9) * 0.018;
+  }
+  agv.userData.legs?.forEach((leg, index) => {
+    const stride = Math.sin(time * 6.8 + leg.phase);
+    const lift = Math.max(0, stride);
+    leg.hip.rotation.x = stride * 0.34;
+    leg.knee.rotation.x = -0.18 - lift * 0.32 + Math.sin(time * 6.8 + index) * 0.05;
+  });
   agvLoadCrate.visible = loadTransfer;
   agvLoadCrate.scale.setScalar(loadTransfer ? 1 + Math.sin(time * 8) * 0.035 : 1);
   agvDropCrate.visible = dropTransfer;
@@ -2355,6 +1609,8 @@ function updateAgv(time) {
 }
 
 function getRoomForPosition(position) {
+  if (position.x > 20.0 && position.z > 1.72) return "fabrication";
+  if (position.x > 20.0 && position.z < -1.22) return "testing";
   if (position.x < -6.35 && position.z > 2.15) return "storage";
   if (position.x > 4.65 && position.z > 1.45) return "control";
   if (position.x < -3.0 && position.z < -1.35) return "inspection";
@@ -2369,14 +1625,7 @@ function syncRoomUi(roomKey) {
   roomButtons.forEach((button) => {
     button.classList.toggle("active", button.dataset.room === roomKey);
   });
-  mapRooms.forEach((button) => {
-    button.classList.toggle("active", button.dataset.room === roomKey);
-  });
 }
-
-const walkForward = new THREE.Vector3();
-const walkRight = new THREE.Vector3();
-const walkMovement = new THREE.Vector3();
 
 function updateWalkMode(delta) {
   if (!state.walkMode) return;
@@ -2391,8 +1640,7 @@ function updateWalkMode(delta) {
     state.walkYaw -= turnSpeed * delta;
   }
 
-  walkForward.set(-Math.sin(state.walkYaw), 0, -Math.cos(state.walkYaw));
-  walkRight.set(Math.cos(state.walkYaw), 0, -Math.sin(state.walkYaw));
+  updateWalkDirectionVectors();
   walkMovement.set(0, 0, 0);
 
   if (pressedKeys.has("w") || pressedKeys.has("arrowup")) walkMovement.add(walkForward);
@@ -2400,25 +1648,59 @@ function updateWalkMode(delta) {
   if (pressedKeys.has("d")) walkMovement.add(walkRight);
   if (pressedKeys.has("a")) walkMovement.sub(walkRight);
 
-  if (walkMovement.lengthSq() > 0) {
+  const wantsToMove = walkMovement.lengthSq() > 0;
+  let isMoving = false;
+  const isThirdPerson = state.walkCameraMode === WALK_CAMERA_MODES.third;
+  const subjectPosition = isThirdPerson ? walkAvatar.position : camera.position;
+
+  if (wantsToMove) {
     walkMovement.normalize().multiplyScalar(moveSpeed * delta);
-    camera.position.add(walkMovement);
-    camera.position.x = THREE.MathUtils.clamp(camera.position.x, walkBounds.minX, walkBounds.maxX);
-    camera.position.z = THREE.MathUtils.clamp(camera.position.z, walkBounds.minZ, walkBounds.maxZ);
+    isMoving = moveWalkSubject(subjectPosition, walkMovement);
   }
 
-  camera.position.y = 1.65;
-  controls.target.set(
-    camera.position.x + walkForward.x * 4,
-    1.55,
-    camera.position.z + walkForward.z * 4,
-  );
+  const activeAvatarIsMoving = isThirdPerson && isMoving;
+  state.walkAnimTime += delta * (activeAvatarIsMoving ? 1.0 : 0.42);
+  if (isThirdPerson) {
+    walkAvatarHasPosition = true;
+    walkAvatarYaw = state.walkYaw;
+    walkAvatar.visible = true;
+    walkAvatar.position.y = 0;
+    walkAvatar.rotation.y = walkAvatarYaw;
+    animateWalkAvatar(walkAvatar, state.walkAnimTime, activeAvatarIsMoving);
+    setThirdPersonCameraFromAvatar(false, delta);
+  } else {
+    showParkedWalkAvatar();
+    camera.position.y = WALK_EYE_HEIGHT;
+    controls.target.set(
+      camera.position.x + walkForward.x * 4,
+      1.55,
+      camera.position.z + walkForward.z * 4,
+    );
+  }
 
-  const currentRoom = getRoomForPosition(camera.position);
+  const currentRoom = getRoomForPosition(subjectPosition);
   syncRoomUi(currentRoom);
-  state.activeDoorKey = currentRoom;
-  state.doorTimer = Math.max(state.doorTimer, 0.2);
-  modeLabel.textContent = "Walk mode";
+  if (state.doorTimer === 0) {
+    const { distance: nearestElevatorDistance } = getNearestElevatorStop(subjectPosition);
+    const { distance: nearestDoorDistance } = getNearestDoor(subjectPosition);
+    const springCableDistance = getSpringCableDistance(subjectPosition);
+    if (nearestElevatorDistance <= 1.75) {
+      modeLabel.textContent = "Press F for elevator";
+    } else if (nearestDoorDistance <= 2.35) {
+      modeLabel.textContent = "Press F to open door";
+    } else if (springCableDistance <= 2.25) {
+      modeLabel.textContent = springCable.userData.active ? "Cable oscillating" : "Press F to swing cable";
+    } else {
+      modeLabel.textContent = isThirdPerson ? "Third-person walk" : "First-person walk";
+    }
+  }
+}
+
+function updateParkedWalkAvatar(delta) {
+  if (state.walkMode || !walkAvatarHasPosition) return;
+
+  state.walkAnimTime += delta * 0.42;
+  showParkedWalkAvatar();
 }
 
 function resizeRenderer() {
@@ -2438,7 +1720,8 @@ let robotElapsed = 0;
 
 function animate() {
   requestAnimationFrame(animate);
-  const delta = clock.getDelta();
+  const delta = Math.min(clock.getDelta(), MAX_FRAME_DELTA);
+  const realTime = clock.elapsedTime;
   if (state.running) {
     elapsed += delta * state.speed;
     if (state.machinesOn) {
@@ -2447,9 +1730,11 @@ function animate() {
     }
   }
   updateWalkMode(delta);
+  updateParkedWalkAvatar(delta);
+  updateMinimap();
 
-  beltTexture.offset.x = -machineElapsed * 0.58;
-  hazardTexture.offset.x = -machineElapsed * 0.08;
+  materials.belt.map.offset.x = -machineElapsed * 0.58;
+  materials.hazard.map.offset.x = -machineElapsed * 0.08;
 
   animateRobot(primaryRobot, robotElapsed, 0, false);
   animateRobot(secondaryRobot, robotElapsed, 3.6, true);
@@ -2591,7 +1876,7 @@ function animate() {
   updateAgv(machineElapsed);
   updateSlidingDoors(delta);
   animateTechnician(technician, elapsed);
-  updateMassSpringCable(springCable, state.running ? delta * state.speed : 0, elapsed);
+  updateMassSpringCable(springCable, delta, realTime);
 
   ceilingLights.forEach((light, index) => {
     const pulse = 1 + Math.sin(elapsed * 1.8 + index) * 0.05;
