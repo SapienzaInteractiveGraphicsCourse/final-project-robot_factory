@@ -29,13 +29,13 @@ Open:
 http://127.0.0.1:5173
 ```
 
-GitHub Pages URL:
+Repository:
 
 ```text
-https://sapienzainteractivegraphicscourse.github.io/final-project-robot_factory/
+https://github.com/SapienzaInteractiveGraphicsCourse/final-project-robot_factory
 ```
 
-The project is ready for GitHub Pages because it uses relative paths and local library files.
+The project is ready for GitHub Pages because it uses relative paths and local library files. After GitHub Pages is enabled from the repository settings, the deployed project URL can be added here.
 
 ## Controls
 
