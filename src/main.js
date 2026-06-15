@@ -215,6 +215,32 @@ function makeScuffTexture(base = "#777777", mark = "#3a3a3a", size = 256, scratc
   return texture;
 }
 
+function makeRibbedNormalTexture(size = 256, spacing = 32) {
+  const canvasTexture = document.createElement("canvas");
+  canvasTexture.width = size;
+  canvasTexture.height = size;
+  const context = canvasTexture.getContext("2d");
+
+  context.fillStyle = "#8080ff";
+  context.fillRect(0, 0, size, size);
+
+  for (let i = 0; i <= size; i += spacing) {
+    context.fillStyle = "#6680ee";
+    context.fillRect(i, 0, 3, size);
+    context.fillStyle = "#9a80ee";
+    context.fillRect(i + 4, 0, 3, size);
+    context.fillStyle = "#8066ee";
+    context.fillRect(0, i, size, 3);
+    context.fillStyle = "#809aee";
+    context.fillRect(0, i + 4, size, 3);
+  }
+
+  const texture = new THREE.CanvasTexture(canvasTexture);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
 function makeLabelTexture(text, background = "#f6c453", foreground = "#151515") {
   const canvasTexture = document.createElement("canvas");
   canvasTexture.width = 512;
@@ -377,6 +403,10 @@ const floorScuffTexture = makeScuffTexture("#7a8482", "#2d3635", 256, 170);
 floorScuffTexture.repeat.set(10, 8);
 const wallScuffTexture = makeScuffTexture("#6b7478", "#273139", 256, 90);
 wallScuffTexture.repeat.set(6, 3);
+const floorNormalTexture = makeRibbedNormalTexture(256, 32);
+floorNormalTexture.repeat.set(12, 10);
+const wallNormalTexture = makeRibbedNormalTexture(256, 64);
+wallNormalTexture.repeat.set(5, 2);
 const operatorFabricTexture = makeFabricTexture();
 operatorFabricTexture.repeat.set(1.4, 1.1);
 const operatorFabricBumpTexture = makeFabricBumpTexture();
@@ -388,6 +418,8 @@ const materials = {
   floor: new THREE.MeshStandardMaterial({
     map: floorTexture,
     bumpMap: floorScuffTexture,
+    normalMap: floorNormalTexture,
+    normalScale: new THREE.Vector2(0.08, 0.08),
     bumpScale: 0.025,
     roughness: 0.84,
     metalness: 0.04,
@@ -395,6 +427,8 @@ const materials = {
   wall: new THREE.MeshStandardMaterial({
     map: wallTexture,
     bumpMap: wallScuffTexture,
+    normalMap: wallNormalTexture,
+    normalScale: new THREE.Vector2(0.05, 0.05),
     bumpScale: 0.018,
     roughness: 0.66,
     metalness: 0.12,
@@ -1123,14 +1157,18 @@ function createMassSpringCable(parent, position) {
   return cable;
 }
 
+const springGravity = new THREE.Vector3(0, -3.4, 0);
+const springWind = new THREE.Vector3();
+const springDelta = new THREE.Vector3();
+const springRelativeVelocity = new THREE.Vector3();
+
 function updateMassSpringCable(cable, delta, time) {
   if (delta <= 0) return;
 
   const particles = cable.userData.particles;
   const substeps = 3;
   const step = Math.min(delta, 1 / 30) / substeps;
-  const gravity = new THREE.Vector3(0, -3.4, 0);
-  const wind = new THREE.Vector3(Math.sin(time * 1.7) * 0.85, 0, Math.cos(time * 1.1) * 0.45);
+  springWind.set(Math.sin(time * 1.7) * 0.85, 0, Math.cos(time * 1.1) * 0.45);
 
   for (let substep = 0; substep < substeps; substep += 1) {
     particles[0].position.set(Math.sin(time * 1.2) * 0.08, -0.18 + Math.sin(time * 1.7) * 0.025, 0);
@@ -1139,20 +1177,18 @@ function updateMassSpringCable(cable, delta, time) {
     particles.forEach((particle, index) => {
       particle.force.set(0, 0, 0);
       if (!particle.fixed) {
-        particle.force.addScaledVector(gravity, cable.userData.mass);
-        particle.force.addScaledVector(wind, 0.04 + index * 0.008);
+        particle.force.addScaledVector(springGravity, cable.userData.mass);
+        particle.force.addScaledVector(springWind, 0.04 + index * 0.008);
       }
     });
 
     for (let i = 0; i < particles.length - 1; i += 1) {
       const a = particles[i];
       const b = particles[i + 1];
-      const deltaVector = new THREE.Vector3().subVectors(b.position, a.position);
-      const length = Math.max(deltaVector.length(), 0.0001);
-      const direction = deltaVector.multiplyScalar(1 / length);
+      const length = Math.max(springDelta.subVectors(b.position, a.position).length(), 0.0001);
+      const direction = springDelta.multiplyScalar(1 / length);
       const stretch = length - cable.userData.restLength;
-      const relativeVelocity = new THREE.Vector3().subVectors(b.velocity, a.velocity);
-      const dampingForce = cable.userData.damping * relativeVelocity.dot(direction);
+      const dampingForce = cable.userData.damping * springRelativeVelocity.subVectors(b.velocity, a.velocity).dot(direction);
       const force = direction.multiplyScalar(cable.userData.stiffness * stretch + dampingForce);
 
       if (!a.fixed) a.force.add(force);
@@ -1860,6 +1896,7 @@ addBox(scanner, [1.7, 0.24, 0.38], [0, 2.85, 0], materials.brushed);
 const scannerBeamMaterial = materials.glowBlue.clone();
 const scannerBeam = addBox(scanner, [1.45, 1.35, 0.02], [0, 1.7, 0.35], scannerBeamMaterial);
 scannerBeam.material.transparent = true;
+scannerBeam.material.depthWrite = false;
 scannerBeam.material.opacity = 0.18;
 const scannerStatus = addSphere(scanner, 0.1, [0.5, 2.98, 0.25], materials.glowGreen, 16);
 
@@ -1885,6 +1922,7 @@ const droneStatusLight = addSphere(drone, 0.1, [-0.42, 0.01, 0], materials.glowG
 addBox(drone, [0.22, 0.08, 0.18], [0.05, -0.18, 0.32], materials.brushed);
 const droneBeamMaterial = materials.glowBlue.clone();
 droneBeamMaterial.transparent = true;
+droneBeamMaterial.depthWrite = false;
 droneBeamMaterial.opacity = 0.16;
 const droneBeam = addCylinder(drone, 0.04, 0.28, 1.5, [0, -0.84, 0], droneBeamMaterial, 24);
 const droneScanRing = addTorus(drone, 0.38, 0.012, [0, -1.95, 0], droneBeamMaterial, 10, 44);
@@ -2336,6 +2374,10 @@ function syncRoomUi(roomKey) {
   });
 }
 
+const walkForward = new THREE.Vector3();
+const walkRight = new THREE.Vector3();
+const walkMovement = new THREE.Vector3();
+
 function updateWalkMode(delta) {
   if (!state.walkMode) return;
 
@@ -2349,27 +2391,27 @@ function updateWalkMode(delta) {
     state.walkYaw -= turnSpeed * delta;
   }
 
-  const forward = new THREE.Vector3(-Math.sin(state.walkYaw), 0, -Math.cos(state.walkYaw));
-  const right = new THREE.Vector3(Math.cos(state.walkYaw), 0, -Math.sin(state.walkYaw));
-  const movement = new THREE.Vector3();
+  walkForward.set(-Math.sin(state.walkYaw), 0, -Math.cos(state.walkYaw));
+  walkRight.set(Math.cos(state.walkYaw), 0, -Math.sin(state.walkYaw));
+  walkMovement.set(0, 0, 0);
 
-  if (pressedKeys.has("w") || pressedKeys.has("arrowup")) movement.add(forward);
-  if (pressedKeys.has("s") || pressedKeys.has("arrowdown")) movement.sub(forward);
-  if (pressedKeys.has("d")) movement.add(right);
-  if (pressedKeys.has("a")) movement.sub(right);
+  if (pressedKeys.has("w") || pressedKeys.has("arrowup")) walkMovement.add(walkForward);
+  if (pressedKeys.has("s") || pressedKeys.has("arrowdown")) walkMovement.sub(walkForward);
+  if (pressedKeys.has("d")) walkMovement.add(walkRight);
+  if (pressedKeys.has("a")) walkMovement.sub(walkRight);
 
-  if (movement.lengthSq() > 0) {
-    movement.normalize().multiplyScalar(moveSpeed * delta);
-    camera.position.add(movement);
+  if (walkMovement.lengthSq() > 0) {
+    walkMovement.normalize().multiplyScalar(moveSpeed * delta);
+    camera.position.add(walkMovement);
     camera.position.x = THREE.MathUtils.clamp(camera.position.x, walkBounds.minX, walkBounds.maxX);
     camera.position.z = THREE.MathUtils.clamp(camera.position.z, walkBounds.minZ, walkBounds.maxZ);
   }
 
   camera.position.y = 1.65;
   controls.target.set(
-    camera.position.x + forward.x * 4,
+    camera.position.x + walkForward.x * 4,
     1.55,
-    camera.position.z + forward.z * 4,
+    camera.position.z + walkForward.z * 4,
   );
 
   const currentRoom = getRoomForPosition(camera.position);

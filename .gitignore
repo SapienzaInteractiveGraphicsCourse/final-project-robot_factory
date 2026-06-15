@@ -1,2 +1,16 @@
 server-5173.*.log
 qa_screenshots/
+outputs/
+docs/study-guide/
+docs/*.tex
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+COURSE_CONCEPT_MAP.md
+COURSE_SLIDES_NOTES.md
+PROJECT_ROADMAP.md
+TEAM_NOTES.md
+Project_Requirements.pdf
+PROJECT_SUMMARY.md
