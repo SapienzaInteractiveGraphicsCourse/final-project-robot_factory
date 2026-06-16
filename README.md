@@ -4,16 +4,16 @@ Interactive Graphics course project built with Three.js and JavaScript.
 
 ## Project
 
-The project is a real-time multi-room robot factory. It contains an assembly line, storage room, control room, and inspection/service room. Hierarchical robot arms perform pick-and-place operations, production objects move on a conveyor, a drone inspects and transports samples, an AGV cart moves around the factory, and a technician works in the control room.
+The project is a real-time multi-room robot factory. It contains an assembly line, storage room, control room, inspection/service room, fabrication lab, and testing chamber. Hierarchical robot arms perform pick-and-place operations, production objects move on a conveyor, a drone inspects and transports samples, a dog-style quadruped logistics robot moves around the factory, and a technician works in the control room.
 
 All models and animations are authored in JavaScript. No imported animations are used.
 
 ## Course Requirements
 
-- **Hierarchical models:** robot arms, technician body, drone, AGV, and grouped factory objects.
+- **Hierarchical models:** robot arms, technician body, drone, quadruped logistics robot, walking avatar, sliding doors, and grouped factory objects.
 - **Lights and textures:** hemisphere, directional, point, and spot lights; procedural color, bump, normal, and roughness textures; metal, glass, rubber, emissive, and shader materials.
-- **User interaction:** pause/resume, speed slider, day/night toggle, lamp toggle, machine/scanner/drone toggles, camera presets, room navigation, minimap, walk mode, and OrbitControls.
-- **Animations:** robot keyframes, conveyor movement, scanner/press flow, drone route, AGV route, sliding doors, technician idle motion, lights, and mass-spring cable simulation.
+- **User interaction:** pause/resume, speed slider, day/night toggle, lamp toggle, machine/scanner/drone toggles, camera presets, room navigation, minimap, walk mode, door/cable interaction, and OrbitControls.
+- **Animations:** robot keyframes, conveyor movement, scanner/press flow, drone route, quadruped route/gait, sliding doors, technician idle motion, lights, and mass-spring cable simulation.
 
 ## Run Locally
 
@@ -53,7 +53,8 @@ The project is executable on GitHub Pages because it uses relative paths and loc
 - `Drone Off`: show or hide the drone system.
 - `Robot 1x`: cycle robot speed.
 - `Camera A`: cycle camera presets.
-- `Walk Mode`: enter first-person style navigation.
+- `Walk Mode`: enter keyboard navigation.
+- `Walk 3rd` / `Walk 1st`: switch between third-person avatar control and first-person camera walking.
 - `Speed`: change global animation speed.
 - Room buttons and minimap: move between factory rooms.
 
@@ -64,6 +65,7 @@ Walk mode keyboard controls:
 - `A` / `D`: strafe left/right
 - `Q` / `E` or left/right arrows: turn
 - `Shift`: walk faster
+- `F`: open a nearby door or trigger the mass-spring cable
 
 ## Libraries
 
