@@ -35,7 +35,13 @@ Repository:
 https://github.com/SapienzaInteractiveGraphicsCourse/final-project-robot_factory
 ```
 
-The project is ready for GitHub Pages because it uses relative paths and local library files. After GitHub Pages is enabled from the repository settings, the deployed project URL can be added here.
+Live demo:
+
+```text
+https://sapienzainteractivegraphicscourse.github.io/final-project-robot_factory/
+```
+
+The project is executable on GitHub Pages because it uses relative paths and local library files.
 
 ## Controls
 
